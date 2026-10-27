@@ -42,6 +42,21 @@ GT Page Blocks Builder lets you create section-based pages with full control ove
 
 Works with any WordPress theme. No dependencies on any theme framework.
 
+== Privacy ==
+
+No telemetry: GT Page Blocks Builder doesn't send usage statistics, your content or your visitors' data to gauravtiwari.org.
+
+License and updates: when you activate a license, GT Page Blocks Builder sends the license key, the product ID, your site address and the plugin version to the FluentCart store at gauravtiwari.org. It contacts the store again when you deactivate the license and when WordPress checks for updates. Nothing is sent before you enter a key. Update packages download over HTTPS from the store or its Cloudflare R2 storage.
+
+Security notices: every install, licensed or not, fetches a small static file from gauravtiwari.org twice a day to learn whether a security release exists. It sends no license key or content. WordPress adds your site address and WordPress version to the request's user-agent. Turn it off with `define( 'GT_PB_DISABLE_SECURITY_CHANNEL', true );` in wp-config.php.
+
+Services you connect:
+
+* The AI assistant sends your prompts and conversation to OpenAI, Anthropic or Google Gemini only after you add that provider's API key.
+* The code editor in the admin loads the Monaco editor from the jsDelivr CDN. The plugin itself adds no third-party assets to front-end pages; anything your own blocks load is up to you.
+
+Store privacy policy: https://gauravtiwari.org/privacy-policy/
+
 == Installation ==
 
 1. Upload the `page-blocks-builder` folder to `/wp-content/plugins/`.
@@ -204,9 +219,9 @@ Security release. Fixes privilege escalation in the block preview (any Author co
 
 Every install, licensed or not, now checks a small static file at
 gauravtiwari.org twice a day to learn whether a security release exists. The
-request sends the plugin version and nothing else - no site URL, no licence
-key, no content. It exists because updates are otherwise gated behind a
-licence, which would mean an unlicensed site never receiving a security fix.
+request sends no licence key and no content. WordPress adds your site address
+and WordPress version to its user-agent, as it does for every outbound
+request. It exists because updates are otherwise gated behind a licence, which would mean an unlicensed site never receiving a security fix.
 Disable it with `define( 'GT_PB_DISABLE_SECURITY_CHANNEL', true );` in
 wp-config.php; every security release is also published as a public download,
 so a manual path always exists.
