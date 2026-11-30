@@ -17,6 +17,25 @@
 class gt_pb_text {
 
 	/**
+	 * Name a block's PHP for the temp file it runs from.
+	 *
+	 * PHP reports a warning by file and line, and block PHP runs from a temp
+	 * file. A random name (gt_pb_g26r8aoklk6a3MfuJWz) left a debug log full of
+	 * warnings that pointed at no block at all. Each part is reduced to
+	 * lowercase letters, digits and dashes; the result is capped so the file
+	 * name stays short.
+	 *
+	 * @since 4.2.1
+	 * @param array $parts Identifying parts, such as array( 'post', 42, 'pricing' ).
+	 * @return string Label such as "post-42-pricing", or '' when nothing is left.
+	 */
+	public static function php_label( array $parts ) {
+		$label = strtolower( implode( '-', array_map( 'strval', $parts ) ) );
+		$label = trim( (string) preg_replace( '/[^a-z0-9]+/', '-', $label ), '-' );
+		return rtrim( substr( $label, 0, 48 ), '-' );
+	}
+
+	/**
 	 * Sanitize CSS to strip XSS vectors.
 	 *
 	 * @param string $css Raw CSS.

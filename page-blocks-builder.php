@@ -4,7 +4,7 @@
  * Plugin URI: https://gauravtiwari.org/product/gt-page-blocks-builder/
  * Update URI: https://gauravtiwari.org/product/gt-page-blocks-builder/
  * Description: Standalone visual Page Blocks builder with HTML/CSS/JS sections synced to Gutenberg block content.
- * Version: 4.2.0
+ * Version: 4.2.1
  * Author: Gaurav Tiwari
  * Author URI: https://gauravtiwari.org
  * Text Domain: page-blocks-builder
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 if ( ! defined( 'GT_PB_BUILDER_VERSION' ) ) {
-	define( 'GT_PB_BUILDER_VERSION', '4.2.0' );
+	define( 'GT_PB_BUILDER_VERSION', '4.2.1' );
 }
 
 if ( ! defined( 'GT_PB_BUILDER_FILE' ) ) {
@@ -280,6 +280,8 @@ if ( ! function_exists( 'gt_pb_execute_php' ) ) {
 	 * @param string $content  Content with PHP tags.
 	 * @param string $checksum Checksum recorded at save time. Empty disables
 	 *                         execution unless $trusted is set.
+	 * @param string $label    Names the block in warnings PHP logs from its code
+	 *                         (see gt_pb_text::php_label()).
 	 * @param bool   $trusted  The caller established authority some other way -
 	 *                         a capability check, or a site constant that opts
 	 *                         inline content in. Callers used to signal this by
@@ -288,7 +290,7 @@ if ( ! function_exists( 'gt_pb_execute_php' ) ) {
 	 *                         a verified one. Say it plainly instead.
 	 * @return string Executed content, or content with PHP tags stripped.
 	 */
-	function gt_pb_execute_php( string $content, string $checksum = '', bool $trusted = false ): string {
+	function gt_pb_execute_php( string $content, string $checksum = '', bool $trusted = false, string $label = '' ): string {
 		if ( strpos( $content, '<?php' ) === false && strpos( $content, '<?=' ) === false ) {
 			return $content;
 		}
@@ -311,7 +313,10 @@ if ( ! function_exists( 'gt_pb_execute_php' ) ) {
 			return preg_replace( '/<\?(?:php|=).*?\?>/is', '', $content );
 		}
 
-		$temp_file = tempnam( sys_get_temp_dir(), 'gt_pb_' );
+		// The file name is what PHP prints with every warning from this code,
+		// so it names the block: gt_pb_post-42-pricing_Ab12Cd.
+		$label     = gt_pb_text::php_label( array( $label ) );
+		$temp_file = tempnam( sys_get_temp_dir(), 'gt_pb_' . ( '' !== $label ? $label . '_' : '' ) );
 		if ( ! $temp_file ) {
 			return $content;
 		}
@@ -959,7 +964,7 @@ class GT_Page_Blocks_Builder {
 			if ( $php_exec && gt_pb_inline_php_enabled() ) {
 				// Trusted by the site constant, not by a checksum: inline
 				// content has none to check against.
-				$content = $this->execute_php( $content, '', true );
+				$content = $this->execute_php( $content, '', true, gt_pb_text::php_label( array( 'post', get_the_ID(), $attributes['name'] ?? '' ) ) );
 			} elseif ( $php_exec ) {
 				$content = $this->execute_php( $content, '' );
 			}
@@ -1807,7 +1812,7 @@ class GT_Page_Blocks_Builder {
 				if ( $php_exec ) {
 					if ( $allow_php ) {
 						// Trusted by the caller's capability check.
-						$content = $this->execute_php( $content, '', true );
+						$content = $this->execute_php( $content, '', true, gt_pb_text::php_label( array( 'preview', $post_id, $section['name'] ?? '' ) ) );
 					} else {
 						$content      = $this->execute_php( $content, '' );
 						$php_stripped = true;
@@ -3325,7 +3330,7 @@ class GT_Page_Blocks_Builder {
 			// edit_post users.
 			// This route requires manage_options above, so the caller could edit
 			// plugin files anyway. Trusted by capability, not by a checksum.
-			$html = $this->execute_php( $html, '', true );
+			$html = $this->execute_php( $html, '', true, 'preview' );
 		}
 		if ( $format ) {
 			$html = wpautop( $html );
@@ -3373,7 +3378,7 @@ class GT_Page_Blocks_Builder {
 		$js      = $block->js ?? '';
 
 		if ( ! empty( $block->php_exec ) ) {
-			$content = $this->execute_php( $content, (string) ( $block->php_checksum ?? '' ) );
+			$content = $this->execute_php( $content, (string) ( $block->php_checksum ?? '' ), false, gt_pb_text::php_label( array( 'library', $block->id ?? '', $block->slug ?? '' ) ) );
 		}
 
 		// Same formatting rule as render_block(): wpautop, not the full
@@ -3806,8 +3811,8 @@ class GT_Page_Blocks_Builder {
 	 * @param string $checksum md5 of $content recorded at save time.
 	 * @return string
 	 */
-	private function execute_php( $content, $checksum = '', $trusted = false ) {
-		return gt_pb_execute_php( (string) $content, (string) $checksum, (bool) $trusted );
+	private function execute_php( $content, $checksum = '', $trusted = false, $label = '' ) {
+		return gt_pb_execute_php( (string) $content, (string) $checksum, (bool) $trusted, (string) $label );
 	}
 
 	/**

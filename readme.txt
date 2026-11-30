@@ -4,7 +4,7 @@ Tags: page builder, html blocks, css sections, gutenberg, visual builder
 Requires at least: 6.0
 Tested up to: 6.9.1
 Requires PHP: 8.1
-Stable tag: 4.2.0
+Stable tag: 4.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -116,6 +116,10 @@ Major release. Back up your database first: the schema change is one-way. Requir
 Security release. Fixes privilege escalation in the block preview (any Author could execute PHP on sites with PHP blocks enabled) and restores certificate verification on the update channel. If you have PHP blocks turned on, update now. Requires PHP 8.1.
 
 == Changelog ==
+
+= 4.2.1 =
+
+* Fixed: warnings and notices from a block's PHP now say which block raised them. The code runs from a temporary file, and PHP names that file in every message; it was random (`gt_pb_g26r8aoklk6a3MfuJWz on line 78`), so a debug log pointed at no block at all. The file is now named for the post and section (`gt_pb_post-42-pricing_…`), the library block (`gt_pb_library-12-pricing-grid_…`) or the preview.
 
 = 4.2.0 =
 
