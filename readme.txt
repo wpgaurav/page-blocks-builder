@@ -4,7 +4,7 @@ Tags: page builder, html blocks, css sections, gutenberg, visual builder
 Requires at least: 6.0
 Tested up to: 6.9.1
 Requires PHP: 8.1
-Stable tag: 4.2.1
+Stable tag: 4.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -46,7 +46,7 @@ Works with any WordPress theme. No dependencies on any theme framework.
 
 No telemetry: GT Page Blocks Builder doesn't send usage statistics, your content or your visitors' data to gauravtiwari.org.
 
-License and updates: when you activate a license, GT Page Blocks Builder sends the license key, the product ID, your site address and the plugin version to the FluentCart store at gauravtiwari.org. It contacts the store again when you deactivate the license and when WordPress checks for updates. Nothing is sent before you enter a key. Update packages download over HTTPS from the store or its Cloudflare R2 storage.
+License and updates: when you activate a license, GT Page Blocks Builder sends the license key, the product ID, your site address and the plugin version to the FluentCart store at gauravtiwari.org. It contacts the store again when you deactivate the license and when WordPress checks for updates. Without a license, the update check sends only the product ID and the installed version, with no key and no site address, to learn whether a new version exists. Update packages download over HTTPS from the store or its Cloudflare R2 storage.
 
 Security notices: every install, licensed or not, fetches a small static file from gauravtiwari.org twice a day to learn whether a security release exists. It sends no license key or content. WordPress adds your site address and WordPress version to the request's user-agent. Turn it off with `define( 'GT_PB_DISABLE_SECURITY_CHANNEL', true );` in wp-config.php.
 
@@ -88,6 +88,9 @@ Check **Load CSS from a file** to give a section its own stylesheet in `wp-conte
 
 == Upgrade Notice ==
 
+= 4.2.2 =
+Sites without a license see new versions and what activating the license unlocks.
+
 = 4.1.0 =
 Adds a blank canvas template for classic and block themes, a clearer library picker, optional Visual/Code conversion, better dragging, and element/section clipboard actions. Existing sections are not converted automatically. Converted native block code requires 4.1.0 or later.
 
@@ -116,6 +119,10 @@ Major release. Back up your database first: the schema change is one-way. Requir
 Security release. Fixes privilege escalation in the block preview (any Author could execute PHP on sites with PHP blocks enabled) and restores certificate verification on the update channel. If you have PHP blocks turned on, update now. Requires PHP 8.1.
 
 == Changelog ==
+
+= 4.2.2 =
+
+* Added: sites without an active license now see new versions under Dashboard > Updates and on the Plugins screen, with the changelog under View details. Installing one (from either screen, in bulk or with WP-CLI) stops with "Activate your GT Page Blocks Builder license to update" and a link to the license screen, instead of WordPress's "Update package not available". Every feature still works without a license, and security releases still install without one. The lookup sends only the product and the installed version, not your site address. With an active license, updates install as before.
 
 = 4.2.1 =
 

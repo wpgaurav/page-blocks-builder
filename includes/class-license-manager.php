@@ -16,6 +16,9 @@ class GT_PB_License_Manager {
 	const PAGE_SLUG        = 'gt-pb-builder-license';
 	const NOTICE_DISMISSED_KEY = 'gt_pb_license_notice_dismissed';
 	const SECURITY_TRANSIENT   = 'gt_pb_security_manifest';
+	// Public release facts (version, changelog, no package) for sites without a licence.
+	const RELEASE_TRANSIENT    = 'gt_pb_builder_release_info';
+	const PRODUCT_URL          = 'https://gauravtiwari.org/product/page-blocks-builder/';
 
 	/**
 	 * @var string
@@ -37,6 +40,8 @@ class GT_PB_License_Manager {
 		add_filter( 'pre_set_site_transient_update_plugins', array( $this, 'check_for_update' ) );
 		add_filter( 'plugins_api', array( $this, 'plugin_info' ), 10, 3 );
 		add_action( 'delete_site_transient_update_plugins', array( $this, 'clear_update_transient' ) );
+		add_filter( 'upgrader_pre_download', array( $this, 'refuse_download' ), 10, 4 );
+		add_filter( 'auto_update_plugin', array( $this, 'auto_update' ), 20, 2 );
 
 		add_filter( 'plugin_action_links_' . $this->plugin_basename, array( $this, 'plugin_action_links' ) );
 
@@ -143,7 +148,7 @@ class GT_PB_License_Manager {
 
 		update_option( self::OPTION_KEY, $license_data );
 		update_option( self::LAST_CHECK_KEY, time() );
-		delete_transient( self::UPDATE_TRANSIENT );
+		$this->clear_update_transient();
 		delete_site_transient( 'update_plugins' );
 
 		return $license_data;
@@ -173,7 +178,7 @@ class GT_PB_License_Manager {
 
 		update_option( self::OPTION_KEY, $default_data );
 		delete_option( self::LAST_CHECK_KEY );
-		delete_transient( self::UPDATE_TRANSIENT );
+		$this->clear_update_transient();
 		delete_site_transient( 'update_plugins' );
 
 		return $default_data;
@@ -208,7 +213,7 @@ class GT_PB_License_Manager {
 		if ( 'valid' !== $remote_status ) {
 			$license['status'] = $remote_status;
 			update_option( self::OPTION_KEY, $license );
-			delete_transient( self::UPDATE_TRANSIENT );
+			$this->clear_update_transient();
 			delete_site_transient( 'update_plugins' );
 		}
 
@@ -216,17 +221,19 @@ class GT_PB_License_Manager {
 	}
 
 	/**
-	 * Offer an update only to a licensed site.
+	 * List new releases on every site; install them only with a licence.
 	 *
-	 * This early return is the licensing model, not a bug. GT Page Blocks
-	 * Builder is free to use: nothing in the plugin is gated on a licence, and
-	 * is_valid() has no caller outside the licence screen, so an unlicensed
-	 * install runs every feature. What a licence buys is hosted automatic
-	 * updates and support.
+	 * GT Page Blocks Builder is free to use: nothing in the plugin is gated on
+	 * a licence, and an unlicensed install runs every feature. What a licence
+	 * buys is hosted automatic updates and support. So a site without one is
+	 * told a new version exists (version and changelog from the public
+	 * release lookup, which sends only the product and the installed
+	 * version), but the entry has no package: installing it stops with the
+	 * licence message (refuse_download()).
 	 *
-	 * Do not remove the status check to "fix" updates for unlicensed sites.
-	 * Security releases reach them through gt_pb_security_manifest(), which
-	 * deliberately bypasses this gate.
+	 * Security releases still install without a licence through
+	 * gt_pb_security_manifest() (maybe_security_update()), which takes
+	 * precedence for installs below its min_safe_version.
 	 *
 	 * @param object $transient_data update_plugins transient.
 	 * @return object
@@ -240,62 +247,136 @@ class GT_PB_License_Manager {
 			return $transient_data;
 		}
 
-		$license = $this->get_license_data();
-		if ( empty( $license['license_key'] ) || 'valid' !== ( $license['status'] ?? '' ) ) {
-			// Unlicensed sites still get security releases. Under this model
-			// they would otherwise never receive one, and both remote-execution
-			// paths found in the 2026 audit would have reached only paying
-			// customers. Core's auto-update machinery reads this same
-			// transient, so there is no WordPress-native fallback to defer to.
-			return $this->maybe_security_update( $transient_data );
-		}
-
-		$update_info = get_transient( self::UPDATE_TRANSIENT );
-
-		if ( false === $update_info ) {
-			$params = array(
-				'item_id'  => self::ITEM_ID,
-				'site_url' => home_url(),
-			);
-
-			if ( ! empty( $license['activation_hash'] ) ) {
-				$params['activation_hash'] = $license['activation_hash'];
-			} else {
-				$params['license_key'] = $license['license_key'];
-			}
-
-			$update_info = $this->api_request( 'get_license_version', $params );
-
-			if ( ! is_wp_error( $update_info ) ) {
-				set_transient( self::UPDATE_TRANSIENT, $update_info, 12 * HOUR_IN_SECONDS );
+		$licensed = $this->is_valid();
+		if ( ! $licensed ) {
+			// Unlicensed sites still get security releases, with a package.
+			$transient_data = $this->maybe_security_update( $transient_data );
+			if ( ! empty( $transient_data->response[ $this->plugin_basename ]->package ) ) {
+				return $transient_data;
 			}
 		}
 
-		if ( is_wp_error( $update_info ) || empty( $update_info['new_version'] ) ) {
+		$update_info = $this->remote_release( $licensed );
+		if ( null === $update_info ) {
 			return $transient_data;
 		}
 
 		$current_version = defined( 'GT_PB_BUILDER_VERSION' ) ? GT_PB_BUILDER_VERSION : '0.0.0';
+		$version         = sanitize_text_field( (string) ( $update_info['new_version'] ?? '' ) );
 
-		if ( version_compare( $update_info['new_version'], $current_version, '>' ) ) {
-			$plugin_data = (object) array(
-				'id'            => $this->plugin_basename,
-				'slug'          => 'page-blocks-builder',
-				'plugin'        => $this->plugin_basename,
-				'new_version'   => $update_info['new_version'],
-				'url'           => $this->trusted_url( $update_info['url'] ?? '' ) ?: self::LICENSE_SERVER . 'product/gt-page-blocks-builder/',
-				'package'       => $this->trusted_package_url( $update_info['package'] ?? '' ),
-				'icons'         => $update_info['icons'] ?? array(),
-				'banners'       => $update_info['banners'] ?? array(),
-				'tested'        => $update_info['tested'] ?? '',
-				'requires_php'  => $update_info['requires_php'] ?? ( defined( 'GT_PB_MIN_PHP' ) ? GT_PB_MIN_PHP : '8.1' ),
-				'compatibility' => new stdClass(),
-			);
-
-			$transient_data->response[ $this->plugin_basename ] = $plugin_data;
+		if ( ! preg_match( '/^\d+(?:\.\d+){1,3}(?:-(?:alpha|beta|rc)\.\d+)?$/D', $version ) || ! version_compare( $version, $current_version, '>' ) ) {
+			return $transient_data;
 		}
 
+		$plugin_data = (object) array(
+			'id'            => $this->plugin_basename,
+			'slug'          => 'page-blocks-builder',
+			'plugin'        => $this->plugin_basename,
+			'new_version'   => $version,
+			'url'           => $this->trusted_url( $update_info['url'] ?? '' ) ?: self::PRODUCT_URL,
+			'package'       => '',
+			'icons'         => is_array( $update_info['icons'] ?? null ) ? $update_info['icons'] : array(),
+			'banners'       => is_array( $update_info['banners'] ?? null ) ? $update_info['banners'] : array(),
+			'tested'        => sanitize_text_field( (string) ( $update_info['tested'] ?? '' ) ),
+			'requires_php'  => sanitize_text_field( (string) ( $update_info['requires_php'] ?? ( defined( 'GT_PB_MIN_PHP' ) ? GT_PB_MIN_PHP : '8.1' ) ) ),
+			'compatibility' => new stdClass(),
+		);
+
+		$package = $licensed && 'valid' === ( $update_info['license_status'] ?? '' ) ? $this->trusted_package_url( $update_info['package'] ?? '' ) : '';
+		if ( '' !== $package ) {
+			$plugin_data->package = $package;
+		} else {
+			$plugin_data->upgrade_notice = $this->locked_message();
+		}
+
+		$transient_data->response[ $this->plugin_basename ] = $plugin_data;
+
 		return $transient_data;
+	}
+
+	/**
+	 * The latest release. With a valid licence it carries the package; without
+	 * one the request sends only the product and the installed version (no
+	 * key, no site address) and returns version and changelog with no
+	 * package. A failed request is cached for an hour.
+	 *
+	 * @param bool|null $licensed Whether to ask with the saved licence.
+	 * @return array|null
+	 */
+	private function remote_release( $licensed = null ) {
+		$licensed  = null === $licensed ? $this->is_valid() : (bool) $licensed;
+		$cache_key = $licensed ? self::UPDATE_TRANSIENT : self::RELEASE_TRANSIENT;
+		$info      = get_transient( $cache_key );
+
+		if ( false === $info ) {
+			$params = array( 'item_id' => self::ITEM_ID );
+			if ( $licensed ) {
+				$license            = $this->get_license_data();
+				$params['site_url'] = home_url();
+				if ( ! empty( $license['activation_hash'] ) ) {
+					$params['activation_hash'] = $license['activation_hash'];
+				} else {
+					$params['license_key'] = $license['license_key'];
+				}
+			}
+
+			$info = $this->api_request( 'get_license_version', $params, $licensed );
+			if ( is_wp_error( $info ) || ! is_array( $info ) ) {
+				set_transient( $cache_key, array( 'failed' => true ), HOUR_IN_SECONDS );
+				return null;
+			}
+			set_transient( $cache_key, $info, ( $licensed ? 12 : 4 ) * HOUR_IN_SECONDS );
+		}
+
+		return is_array( $info ) && empty( $info['failed'] ) ? $info : null;
+	}
+
+	/**
+	 * Why an update cannot be installed here, as plain text for update rows
+	 * and upgrader errors.
+	 */
+	private function locked_message(): string {
+		if ( $this->is_valid() ) {
+			return __( 'Your GT Page Blocks Builder license could not be confirmed for this update. Check it under Page Blocks > License.', 'page-blocks-builder' );
+		}
+		return __( 'Activate your GT Page Blocks Builder license to update. Add your key under Page Blocks > License.', 'page-blocks-builder' );
+	}
+
+	/** Whether a newer release is listed but cannot be installed (no package). */
+	private function update_locked(): bool {
+		$cache   = get_site_transient( 'update_plugins' );
+		$entry   = is_object( $cache ) && isset( $cache->response[ $this->plugin_basename ] ) ? (array) $cache->response[ $this->plugin_basename ] : array();
+		$current = defined( 'GT_PB_BUILDER_VERSION' ) ? GT_PB_BUILDER_VERSION : '0.0.0';
+		return ! empty( $entry['new_version'] ) && version_compare( (string) $entry['new_version'], $current, '>' ) && empty( $entry['package'] );
+	}
+
+	/**
+	 * Stop a package-less update with the licence message instead of
+	 * WordPress's "Update package not available" (bulk, single, Ajax, WP-CLI).
+	 *
+	 * @param mixed $reply      Short-circuit value.
+	 * @param mixed $package    Package URL.
+	 * @param mixed $upgrader   Upgrader instance.
+	 * @param mixed $hook_extra Upgrade context.
+	 * @return mixed
+	 */
+	public function refuse_download( $reply, $package, $upgrader = null, $hook_extra = array() ) {
+		if ( false !== $reply || ! empty( $package ) || ! is_array( $hook_extra ) || ( $hook_extra['plugin'] ?? '' ) !== $this->plugin_basename ) {
+			return $reply;
+		}
+		return new WP_Error( 'gt_pb_license_required', $this->locked_message() );
+	}
+
+	/**
+	 * Never auto-update to a release that has no package.
+	 *
+	 * @param mixed $update Whether to update.
+	 * @param mixed $item   Update offer.
+	 * @return mixed
+	 */
+	public function auto_update( $update, $item ) {
+		$item = (object) $item;
+		return isset( $item->plugin ) && $item->plugin === $this->plugin_basename && empty( $item->package ) ? false : $update;
 	}
 
 	/**
@@ -372,39 +453,45 @@ class GT_PB_License_Manager {
 	}
 
 	public function plugin_info( $result, $action, $args ) {
-		if ( 'plugin_information' !== $action || 'page-blocks-builder' !== ( $args->slug ?? '' ) ) {
+		if ( 'plugin_information' !== $action || ! is_object( $args ) || 'page-blocks-builder' !== ( $args->slug ?? '' ) ) {
 			return $result;
 		}
 
-		$update_info = get_transient( self::UPDATE_TRANSIENT );
-		if ( empty( $update_info ) || is_wp_error( $update_info ) ) {
+		$licensed    = $this->is_valid();
+		$update_info = $this->remote_release( $licensed );
+		if ( null === $update_info ) {
 			return $result;
+		}
+
+		$sections = array_map( 'wp_kses_post', array_map( 'strval', (array) ( $update_info['sections'] ?? array() ) ) );
+		if ( empty( $sections['changelog'] ) ) {
+			$sections['changelog'] = '<p><a href="https://gauravtiwari.org/changelogs/gt-page-blocks-builder/">' . esc_html__( 'See the changelog on gauravtiwari.org.', 'page-blocks-builder' ) . '</a></p>';
 		}
 
 		return (object) array(
-			'name'          => $update_info['name'] ?? 'GT Page Blocks Builder',
+			'name'          => 'GT Page Blocks Builder',
 			'slug'          => 'page-blocks-builder',
-			'version'       => $update_info['new_version'] ?? '',
+			'version'       => sanitize_text_field( (string) ( $update_info['new_version'] ?? '' ) ),
 			'author'        => '<a href="https://gauravtiwari.org">Gaurav Tiwari</a>',
-			'homepage'      => $this->trusted_url( $update_info['homepage'] ?? '' ) ?: self::LICENSE_SERVER . 'product/gt-page-blocks-builder/',
-			'download_link' => $this->trusted_package_url( $update_info['package'] ?? '' ),
-			'trunk'         => $update_info['trunk'] ?? '',
-			'last_updated'  => $update_info['last_updated'] ?? '',
-			'sections'      => array_map( 'wp_kses_post', (array) ( $update_info['sections'] ?? array() ) ),
-			'banners'       => $update_info['banners'] ?? array(),
-			'icons'         => $update_info['icons'] ?? array(),
-			'requires'      => $update_info['requires'] ?? '6.0',
-			'requires_php'  => $update_info['requires_php'] ?? ( defined( 'GT_PB_MIN_PHP' ) ? GT_PB_MIN_PHP : '8.1' ),
-			'tested'        => $update_info['tested'] ?? '',
+			'homepage'      => $this->trusted_url( $update_info['homepage'] ?? '' ) ?: self::PRODUCT_URL,
+			'download_link' => $licensed && 'valid' === ( $update_info['license_status'] ?? '' ) ? $this->trusted_package_url( $update_info['package'] ?? '' ) : '',
+			'last_updated'  => sanitize_text_field( (string) ( $update_info['last_updated'] ?? '' ) ),
+			'sections'      => $sections,
+			'banners'       => is_array( $update_info['banners'] ?? null ) ? $update_info['banners'] : array(),
+			'icons'         => is_array( $update_info['icons'] ?? null ) ? $update_info['icons'] : array(),
+			'requires'      => sanitize_text_field( (string) ( $update_info['requires'] ?? '6.0' ) ),
+			'requires_php'  => sanitize_text_field( (string) ( $update_info['requires_php'] ?? ( defined( 'GT_PB_MIN_PHP' ) ? GT_PB_MIN_PHP : '8.1' ) ) ),
+			'tested'        => sanitize_text_field( (string) ( $update_info['tested'] ?? '' ) ),
 		);
 	}
 
 	public function clear_update_transient() {
 		delete_transient( self::UPDATE_TRANSIENT );
+		delete_transient( self::RELEASE_TRANSIENT );
 	}
 
 	private function force_update_check() {
-		delete_transient( self::UPDATE_TRANSIENT );
+		$this->clear_update_transient();
 		delete_site_transient( 'update_plugins' );
 		wp_update_plugins();
 	}
@@ -498,18 +585,16 @@ class GT_PB_License_Manager {
 	}
 
 	/**
-	 * Explain on the Plugins screen why an unlicensed site sees no update.
-	 *
-	 * Without this, an unlicensed install is simply never offered one, which
-	 * is indistinguishable from a broken update pipe.
+	 * The Plugins screen row: after "Automatic update is unavailable", say what
+	 * turns it on. Shown only when the listed update has no package.
 	 */
 	public function update_message(): void {
-		if ( $this->is_valid() ) {
+		if ( ! $this->update_locked() ) {
 			return;
 		}
 		printf(
 			' <strong>%s</strong> <a href="%s">%s</a>',
-			esc_html__( 'Automatic updates need a license. The plugin itself stays free.', 'page-blocks-builder' ),
+			esc_html__( 'Activate your GT Page Blocks Builder license to update. The plugin itself stays free.', 'page-blocks-builder' ),
 			esc_url( self::license_page_url() ),
 			esc_html__( 'Activate a license', 'page-blocks-builder' )
 		);
@@ -687,7 +772,15 @@ class GT_PB_License_Manager {
 		return preg_match( '~^/page-blocks-builder-v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.]+)?\.zip$~', $parts['path'] ?? '' ) ? $url : '';
 	}
 
-	private function api_request( $action, $params = array() ) {
+	/**
+	 * @param string $action   Store action.
+	 * @param array  $params   Request body.
+	 * @param bool   $identify False for the public release lookup: WordPress's
+	 *                         default user-agent carries the site address, so
+	 *                         it is replaced.
+	 * @return array|WP_Error
+	 */
+	private function api_request( $action, $params = array(), $identify = true ) {
 		$url = add_query_arg( 'fluent-cart', $action, self::LICENSE_SERVER );
 
 		$params['current_version'] = defined( 'GT_PB_BUILDER_VERSION' ) ? GT_PB_BUILDER_VERSION : '1.0.0';
@@ -699,11 +792,15 @@ class GT_PB_License_Manager {
 		// unverified connection here is a remote-code-execution path.
 		$insecure = defined( 'GT_PB_LICENSE_INSECURE' ) && GT_PB_LICENSE_INSECURE;
 
-		$response = wp_safe_remote_post( $url, array(
+		$request = array(
 			'timeout'   => 15,
 			'sslverify' => ! $insecure,
 			'body'      => $params,
-		) );
+		);
+		if ( ! $identify ) {
+			$request['user-agent'] = 'WordPress/' . get_bloginfo( 'version' );
+		}
+		$response = wp_safe_remote_post( $url, $request );
 
 		if ( is_wp_error( $response ) ) {
 			return new WP_Error(
