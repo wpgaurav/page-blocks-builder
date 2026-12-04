@@ -1,30 +1,47 @@
 /**
  * Page Blocks — Settings screen.
  *
- * The screen previously carried its layout in style attributes and faked its
- * section headings with full-width table cells. These few rules replace both,
- * and otherwise leave WordPress' own form-table styling alone.
+ * Keep settings groups readable alongside WordPress admin controls.
  */
 
+.gt-pb-settings {
+	max-width: 1080px;
+}
+
 .gt-pb-settings h2.title {
-	margin: 2em 0 0;
-	padding: 0;
+	margin: var(--gt-pb-space-8) 0 0;
+	padding: var(--gt-pb-space-6) 0 0;
+	border-top: 1px solid #dcdcde;
 	font-size: 1.3em;
 }
 
 .gt-pb-settings h2.title + .description {
-	margin: 4px 0 0;
+	margin: var(--gt-pb-space-2) 0 0;
 	max-width: 60em;
 }
 
 .gt-pb-settings .form-table {
-	margin-top: 0.5em;
+	width: 100%;
+	margin-top: var(--gt-pb-space-2);
+	table-layout: fixed;
 }
 
-/* Section rules, so long screens read as groups rather than one list. */
-.gt-pb-settings h2.title {
-	border-top: 1px solid #dcdcde;
-	padding-top: 1.5em;
+.gt-pb-settings .form-table :is(th, td) {
+	padding-block: var(--gt-pb-space-3);
+	overflow-wrap: anywhere;
+}
+
+.gt-pb-settings :is(.regular-text, .large-text, select) {
+	box-sizing: border-box;
+	max-width: 100%;
+}
+
+.gt-pb-settings .form-table :is(.regular-text, select) {
+	min-height: var(--gt-pb-control-large);
+}
+
+.gt-pb-settings .gt-pb-site-agent-note {
+	margin-block: var(--gt-pb-space-3);
 }
 
 .gt-pb-settings > .wrap > h2.title:first-of-type,
@@ -34,8 +51,14 @@
 }
 
 .gt-pb-setting-choice {
-	display: block;
-	margin-bottom: 6px;
+	display: flex;
+	align-items: center;
+	gap: var(--gt-pb-space-2);
+	min-height: var(--gt-pb-control);
+}
+
+.gt-pb-setting-choice input {
+	margin: 0;
 }
 
 .gt-pb-setting-list {
@@ -53,18 +76,20 @@
 
 .gt-pb-inline-form {
 	display: inline-block;
-	margin-right: 8px;
+	margin-inline-end: var(--gt-pb-space-2);
+	margin-block-end: var(--gt-pb-space-1);
 }
 
 .gt-pb-inline-form:last-of-type {
-	margin-right: 0;
+	margin-inline-end: 0;
 }
 
 /* A copyable snippet, not a quotation. */
 .gt-pb-code-sample {
-	margin: 10px 0 0;
-	padding: 12px;
-	max-width: 60em;
+	box-sizing: border-box;
+	margin: var(--gt-pb-space-2) 0 0;
+	padding: var(--gt-pb-space-3);
+	max-width: 100%;
 	overflow-x: auto;
 	background: #f6f7f7;
 	border: 1px solid #dcdcde;
@@ -81,4 +106,88 @@
 	padding: 0;
 	font-size: inherit;
 	color: #1d2327;
+}
+
+@media (max-width: 782px) {
+	.gt-pb-settings .form-table th {
+		padding-block-end: var(--gt-pb-space-1);
+	}
+
+	.gt-pb-settings .form-table td {
+		padding-block-start: 0;
+	}
+}
+
+.gt-pb-license .card {
+	box-sizing: border-box;
+	min-width: 0;
+	max-width: 600px;
+	margin-top: var(--gt-pb-space-5);
+	padding: var(--gt-pb-space-5);
+}
+
+.gt-pb-license .card h2 {
+	margin-top: 0;
+}
+
+.gt-pb-license #license_key {
+	box-sizing: border-box;
+	max-width: 100%;
+	min-height: var(--gt-pb-control-large);
+	margin-top: var(--gt-pb-space-1);
+}
+
+.gt-pb-license-status {
+	margin-bottom: var(--gt-pb-space-4);
+	padding: var(--gt-pb-space-3) var(--gt-pb-space-4);
+	border: 1px solid;
+	border-radius: 4px;
+}
+
+.gt-pb-license-status--valid {
+	background: #d4edda;
+	border-color: #c3e6cb;
+}
+
+.gt-pb-license-status--expired {
+	background: #fff3cd;
+	border-color: #ffc107;
+}
+
+.gt-pb-ai-lead {
+	max-width: 780px;
+	font-size: 14px;
+}
+
+.gt-pb-ai-agents .gt-pb-ai-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+	gap: var(--gt-pb-space-4);
+	max-width: 1200px;
+	margin-block: var(--gt-pb-space-4);
+}
+
+.gt-pb-ai-agents .gt-pb-ai-card {
+	padding: var(--gt-pb-space-5);
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+	background: #fff;
+	overflow-wrap: anywhere;
+}
+
+.gt-pb-ai-card h2 {
+	margin: 0 0 var(--gt-pb-space-3);
+}
+
+.gt-pb-ai-card :is(ol, ul) {
+	margin: 0;
+	padding-inline-start: var(--gt-pb-space-5);
+}
+
+.gt-pb-ai-card ul {
+	list-style: disc;
+}
+
+.gt-pb-ai-card li + li {
+	margin-top: var(--gt-pb-space-2);
 }

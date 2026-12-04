@@ -347,7 +347,7 @@
 		return !! ( attributes && ( attributes.phpExec || attributes.format || attributes.nativeContent ) );
 	}
 
-	function requestServerPreviewPayload( attributes ) {
+	function requestServerPreviewPayload( attributes, signal ) {
 		var config = window.mdPageBlockEditor || {};
 		if ( ! config.previewEndpoint || ! config.postId || ! config.previewNonce ) {
 			return window.Promise.reject( new Error( 'Missing preview config.' ) );
@@ -372,6 +372,7 @@
 		return window.fetch( config.previewEndpoint, {
 			method: 'POST',
 			credentials: 'same-origin',
+			signal: signal,
 			headers: {
 				'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
 			},
@@ -388,11 +389,15 @@
 		} );
 	}
 
+	function previewIcon( name ) {
+		return el( 'span', { className: 'gt-pb-ui-icon', 'data-icon': name, 'aria-hidden': true } );
+	}
+
 	/** Viewport presets for the responsive preview. */
 	var VIEWPORTS = [
-		{ name: 'desktop', icon: 'desktop', width: '', label: __( 'Desktop preview' ) },
-		{ name: 'tablet', icon: 'tablet', width: '768px', label: __( 'Tablet preview (768px)' ) },
-		{ name: 'mobile', icon: 'smartphone', width: '390px', label: __( 'Mobile preview (390px)' ) }
+		{ name: 'desktop', icon: 'device-desktop', width: '', label: __( 'Desktop preview' ) },
+		{ name: 'tablet', icon: 'device-tablet', width: '768px', label: __( 'Tablet preview (768px)' ) },
+		{ name: 'mobile', icon: 'device-mobile', width: '390px', label: __( 'Mobile preview (390px)' ) }
 	];
 
 	/**
@@ -422,19 +427,26 @@
 				return;
 			}
 
+			function showFrame( visible ) {
+				setMounted( visible );
+				if ( visible ) {
+					props.onApproach( true );
+				}
+			}
+
 			// The observer must come from the window the node lives in — the
 			// block canvas is its own iframe, so an observer built in the
 			// admin window would measure against the wrong viewport.
 			var view = node.ownerDocument && node.ownerDocument.defaultView;
 			if ( ! view || ! view.IntersectionObserver ) {
-				setMounted( true );
+				showFrame( true );
 				return;
 			}
 
 			var io = new view.IntersectionObserver(
 				function( entries ) {
 					for ( var i = 0; i < entries.length; i++ ) {
-						setMounted( entries[ i ].isIntersecting );
+						showFrame( entries[ i ].isIntersecting );
 					}
 				},
 				// Generous margin so a frame is ready before it is seen, and
@@ -444,7 +456,7 @@
 
 			io.observe( node );
 			return function() { io.disconnect(); };
-		}, [] );
+		}, [ props.onApproach ] );
 
 		function measure() {
 			try {
@@ -477,7 +489,7 @@
 					ref: frameRef,
 					className: 'md-page-block-preview-iframe',
 					title: __( 'Page Block Preview' ),
-					srcDoc: props.doc || '',
+					srcDoc: props.renderDoc(),
 					onLoad: onLoad
 				} )
 				: null
@@ -527,6 +539,8 @@
 			// same reason the comment above gives.
 			name:              { type: 'string', default: '' },
 			blockSlug:         { type: 'string', default: '' },
+			sectionHidden:     { type: 'boolean', default: false },
+			localCopy:         { type: 'boolean', default: false },
 			respectConditions: { type: 'boolean', default: false }
 		},
 
@@ -556,7 +570,9 @@
 			var previewDocState = useState( '' );
 			var previewDoc = previewDocState[0];
 			var setPreviewDoc = previewDocState[1];
-			var previewReqRef = useRef( 0 );
+			var previewStartedState = useState( false );
+			var previewStarted = previewStartedState[0];
+			var setPreviewStarted = previewStartedState[1];
 			var textareasRef = useRef( {} );
 			var editorsRef = useRef( {} );
 			var attrsRef = useRef( attributes );
@@ -967,17 +983,17 @@
 					'</body></html>';
 			}
 
-			// Rebuild the preview document (debounced) whenever it is visible:
-			// full preview mode, or the live pane under the code editor.
+			// Wait for the frame's first approach before preparing a preview.
+			// Keep its result as the frame unmounts and remounts during scrolling.
 			useEffect( function() {
-				if ( viewMode !== 'preview' && ! ( viewMode === 'editor' && livePane ) ) {
+				if ( ! previewStarted || ( viewMode !== 'preview' && ! ( viewMode === 'editor' && livePane ) ) ) {
 					return;
 				}
 
-				var timer = setTimeout( function() {
-					var requestId = previewReqRef.current + 1;
-					previewReqRef.current = requestId;
+				var cancelled = false;
+				var controller;
 
+				var timer = setTimeout( function() {
 					// A linked block previews through the library's own render
 					// route, so PHP, shortcodes, and wpautop run exactly as
 					// render_library_block() runs them on the front end.
@@ -986,9 +1002,10 @@
 							return;
 						}
 
-						apiFetch( { path: '/pbb/v1/blocks/' + linkedId + '/render' } )
+						controller = window.AbortController ? new window.AbortController() : null;
+						apiFetch( { path: '/pbb/v1/blocks/' + linkedId + '/render', signal: controller ? controller.signal : undefined } )
 							.then( function( payload ) {
-								if ( requestId !== previewReqRef.current ) {
+								if ( cancelled ) {
 									return;
 								}
 								// That route already embeds the CSS (and inline
@@ -1003,10 +1020,9 @@
 								}, previewDark ) );
 							} )
 							.catch( function() {
-								if ( requestId !== previewReqRef.current ) {
-									return;
+								if ( ! cancelled ) {
+									setPreviewDoc( buildPreviewDoc( null, previewDark ) );
 								}
-								setPreviewDoc( buildPreviewDoc( null, previewDark ) );
 							} );
 						return;
 					}
@@ -1016,23 +1032,28 @@
 						return;
 					}
 
-					requestServerPreviewPayload( source )
+					controller = window.AbortController ? new window.AbortController() : null;
+					requestServerPreviewPayload( source, controller ? controller.signal : undefined )
 						.then( function( payload ) {
-							if ( requestId !== previewReqRef.current ) {
-								return;
+							if ( ! cancelled ) {
+								setPreviewDoc( buildPreviewDoc( payload, previewDark ) );
 							}
-							setPreviewDoc( buildPreviewDoc( payload, previewDark ) );
 						} )
 						.catch( function() {
-							if ( requestId !== previewReqRef.current ) {
-								return;
+							if ( ! cancelled ) {
+								setPreviewDoc( buildPreviewDoc( null, previewDark ) );
 							}
-							setPreviewDoc( buildPreviewDoc( null, previewDark ) );
 						} );
 				}, viewMode === 'preview' ? 0 : 400 );
 
-				return function() { clearTimeout( timer ); };
-			}, [ viewMode, livePane, previewDark, linkedId, linkedRow, source.content, source.css, source.js, source.jsLocation, source.format, source.phpExec, source.nativeContent ] );
+				return function() {
+					cancelled = true;
+					clearTimeout( timer );
+					if ( controller ) {
+						controller.abort();
+					}
+				};
+			}, [ previewStarted, viewMode, livePane, previewDark, isLinked, linkedId, linkedRow, source.content, source.css, source.js, source.jsLocation, source.format, source.phpExec, source.nativeContent ] );
 
 			// Copy the active tab's code to the clipboard.
 			function copyActiveCode() {
@@ -1376,14 +1397,14 @@
 							className: 'md-page-block-ctrl' + ( viewport === vp.name ? ' is-on' : '' ),
 							title: vp.label,
 							onClick: function() { setViewport( vp.name ); }
-						}, el( 'span', { className: 'dashicons dashicons-' + vp.icon } ) );
+						}, previewIcon( vp.icon ) );
 					} ),
 					el( 'button', {
 						type: 'button',
 						className: 'md-page-block-ctrl' + ( previewDark ? ' is-on' : '' ),
 						title: previewDark ? __( 'Switch preview to light scheme' ) : __( 'Switch preview to dark scheme' ),
 						onClick: function() { setPreviewDark( ! previewDark ); }
-					}, el( 'span', { className: 'dashicons dashicons-lightbulb' } ) )
+					}, previewIcon( previewDark ? 'sun' : 'moon' ) )
 				);
 			}
 
@@ -1397,7 +1418,10 @@
 						className: 'md-page-block-viewport-inner',
 						style: vp.width ? { maxWidth: vp.width } : {}
 					},
-						el( AutoFrame, { doc: previewDoc || buildPreviewDoc( null, previewDark ) } )
+						el( AutoFrame, {
+							onApproach: setPreviewStarted,
+							renderDoc: function() { return previewDoc || buildPreviewDoc( null, previewDark ); }
+						} )
 					)
 				);
 			}
@@ -1472,6 +1496,12 @@
 					)
 				),
 				el( PanelBody, { title: __( 'Settings' ) },
+					attributes.sectionHidden && el( ToggleControl, {
+						label: __( 'Show section on page' ),
+						checked: false,
+						help: __( 'This section is hidden from the published page.' ),
+						onChange: function() { props.setAttributes( { sectionHidden: false } ); }
+					} ),
 					el( SelectControl, {
 						label: __( 'JavaScript Location' ),
 						value: source.jsLocation,
@@ -1628,7 +1658,7 @@
 					libraryModal(),
 					el( 'div', { className: 'md-page-block-preview-wrap' },
 						el( 'div', { className: 'md-page-block-bar' },
-							el( 'span', { className: 'dashicons dashicons-editor-code md-page-block-bar-icon' } ),
+							previewIcon( 'code' ),
 							el( 'span', { className: 'md-page-block-bar-title' }, __( 'Page Block' ) ),
 							badges(),
 							el( 'span', { className: 'md-page-block-bar-spacer' } ),
@@ -1680,8 +1710,8 @@
 							title: __( 'Copy this tab\'s code' )
 						},
 							copied
-								? el( 'span', { className: 'dashicons dashicons-yes' } )
-								: el( 'span', { className: 'dashicons dashicons-clipboard' } )
+								? previewIcon( 'check' )
+								: previewIcon( 'copy' )
 						),
 						// Preview button
 						hasAnyContent ?
@@ -1691,7 +1721,7 @@
 								onClick: function() { setMode( 'preview' ); },
 								title: __( 'Preview' )
 							},
-								el( 'span', { className: 'dashicons dashicons-visibility' } )
+								previewIcon( 'eye' )
 							)
 						: null
 					),
@@ -1761,7 +1791,7 @@
 								onClick: function() { setLivePane( ! livePane ); },
 								'aria-expanded': livePane ? 'true' : 'false'
 							},
-								el( 'span', { className: 'dashicons ' + ( livePane ? 'dashicons-arrow-down-alt2' : 'dashicons-arrow-right-alt2' ) } ),
+								previewIcon( livePane ? 'chevron-up' : 'chevron-down' ),
 								__( 'Live preview' )
 							),
 							livePane && previewControls()

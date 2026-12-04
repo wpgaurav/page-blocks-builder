@@ -47,7 +47,7 @@ $page_types = array(
 	'404'        => __( '404 Page', 'page-blocks-builder' ),
 );
 ?>
-<div class="wrap">
+<div class="wrap gt-pb-admin-edit">
 	<h1>
 		<?php echo $is_new ? esc_html__( 'Add New Page Block', 'page-blocks-builder' ) : esc_html__( 'Edit Page Block', 'page-blocks-builder' ); ?>
 		<a href="<?php echo esc_url( admin_url( 'admin.php?page=gt_page_blocks' ) ); ?>" class="page-title-action"><?php esc_html_e( '← All Page Blocks', 'page-blocks-builder' ); ?></a>
@@ -81,7 +81,7 @@ $page_types = array(
 					</div>
 
 					<!-- Slug -->
-					<div class="md-pb-slug-wrap" style="margin: 8px 0 16px;">
+					<div class="md-pb-slug-wrap">
 						<label for="block_slug"><strong><?php esc_html_e( 'Slug:', 'page-blocks-builder' ); ?></strong></label>
 						<input type="text" name="block_slug" id="block_slug" value="<?php echo esc_attr( $slug ); ?>" class="regular-text code" placeholder="<?php esc_attr_e( 'auto-generated-from-title', 'page-blocks-builder' ); ?>">
 					</div>
@@ -119,20 +119,20 @@ $page_types = array(
 					<!-- Preview Panel -->
 					<div class="md-pb-preview-wrap">
 						<div class="md-pb-preview-toolbar">
-							<button type="button" id="md-pb-preview-btn" class="button">
-								<span class="dashicons dashicons-visibility"></span>
+							<button type="button" id="md-pb-preview-btn" class="button" aria-expanded="false" aria-controls="md-pb-preview-container">
+								<span class="gt-pb-ui-icon" data-icon="eye" aria-hidden="true"></span>
 								<?php esc_html_e( 'Preview', 'page-blocks-builder' ); ?>
 							</button>
 							<span class="md-pb-preview-status" id="md-pb-preview-status"></span>
 							<div class="md-pb-preview-viewports">
 								<button type="button" class="md-pb-viewport active" data-width="100%" title="<?php esc_attr_e( 'Desktop', 'page-blocks-builder' ); ?>">
-									<span class="dashicons dashicons-desktop"></span>
+									<span class="gt-pb-ui-icon" data-icon="device-desktop" aria-hidden="true"></span>
 								</button>
 								<button type="button" class="md-pb-viewport" data-width="768px" title="<?php esc_attr_e( 'Tablet', 'page-blocks-builder' ); ?>">
-									<span class="dashicons dashicons-tablet"></span>
+									<span class="gt-pb-ui-icon" data-icon="device-tablet" aria-hidden="true"></span>
 								</button>
 								<button type="button" class="md-pb-viewport" data-width="375px" title="<?php esc_attr_e( 'Mobile', 'page-blocks-builder' ); ?>">
-									<span class="dashicons dashicons-smartphone"></span>
+									<span class="gt-pb-ui-icon" data-icon="device-mobile" aria-hidden="true"></span>
 								</button>
 							</div>
 						</div>
@@ -162,7 +162,7 @@ $page_types = array(
 
 							<?php if ( ! $is_new ) : ?>
 								<div class="misc-pub-section">
-									<span class="dashicons dashicons-calendar-alt"></span>
+									<span class="gt-pb-ui-icon" data-icon="calendar" aria-hidden="true"></span>
 									<?php
 									printf(
 										/* translators: %s: creation date */

@@ -3,6 +3,17 @@ const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 const preview = require('../../assets/js/preview-dom');
 
+test('the static Stackless preview uses the closed menu layout without running theme scripts', () => {
+	const markup = '<nav id="site-navigation" class="site-nav"></nav>' +
+		'<button class="site-nav-toggle" data-st-toggle="nav" aria-controls="site-navigation"></button>';
+	const stackless = new JSDOM('<body class="stackless-theme">' + markup).window.document;
+	const other = new JSDOM('<body>' + markup).window.document;
+	preview.prepareStaticThemeLayout(stackless);
+	preview.prepareStaticThemeLayout(other);
+	assert.equal(stackless.documentElement.className, 'js');
+	assert.equal(other.documentElement.className, '');
+});
+
 function page(sections) {
 	const html = sections.map((s, i) => preview.sectionHtml(s.content, { uid: 'pb-' + i, ...s })).join('\n');
 	const doc = new JSDOM('<!doctype html><html><body>' + html + '</body></html>').window.document;

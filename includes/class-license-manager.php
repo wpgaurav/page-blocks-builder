@@ -264,7 +264,7 @@ class GT_PB_License_Manager {
 		$current_version = defined( 'GT_PB_BUILDER_VERSION' ) ? GT_PB_BUILDER_VERSION : '0.0.0';
 		$version         = sanitize_text_field( (string) ( $update_info['new_version'] ?? '' ) );
 
-		if ( ! preg_match( '/^\d+(?:\.\d+){1,3}(?:-(?:alpha|beta|rc)\.\d+)?$/D', $version ) || ! version_compare( $version, $current_version, '>' ) ) {
+		if ( ! preg_match( '/^\d+(?:\.\d+){1,3}(?:-(?:alpha|beta|rc)\.\d+|beta-\d+)?$/D', $version ) || ! version_compare( $version, $current_version, '>' ) ) {
 			return $transient_data;
 		}
 
@@ -608,14 +608,14 @@ class GT_PB_License_Manager {
 
 		settings_errors( 'gt_pb_license' );
 		?>
-		<div class="wrap">
+		<div class="wrap gt-pb-license">
 			<h1><?php esc_html_e( 'GT Page Blocks Builder License', 'page-blocks-builder' ); ?></h1>
 
-			<div class="card" style="max-width: 600px; margin-top: 20px;">
-				<h2 style="margin-top: 0;"><?php esc_html_e( 'License Status', 'page-blocks-builder' ); ?></h2>
+			<div class="card">
+				<h2><?php esc_html_e( 'License Status', 'page-blocks-builder' ); ?></h2>
 
 				<?php if ( 'valid' === $status ) : ?>
-					<div style="background: #d4edda; border: 1px solid #c3e6cb; padding: 12px 16px; border-radius: 4px; margin-bottom: 16px;">
+					<div class="gt-pb-license-status gt-pb-license-status--valid">
 						<strong style="color: #155724;">&#10003; <?php esc_html_e( 'License Active', 'page-blocks-builder' ); ?></strong>
 						<?php if ( $expires && 'lifetime' !== $expires ) : ?>
 							<?php /* translators: %s: expiry date */ ?>
@@ -637,7 +637,7 @@ class GT_PB_License_Manager {
 					</form>
 
 				<?php elseif ( 'expired' === $status ) : ?>
-					<div style="background: #fff3cd; border: 1px solid #ffc107; padding: 12px 16px; border-radius: 4px; margin-bottom: 16px;">
+					<div class="gt-pb-license-status gt-pb-license-status--expired">
 						<strong style="color: #856404;">&#9888; <?php esc_html_e( 'License Expired', 'page-blocks-builder' ); ?></strong>
 						<?php if ( $expires ) : ?>
 							<?php /* translators: %s: expiry date */ ?>
@@ -658,7 +658,7 @@ class GT_PB_License_Manager {
 						<input type="hidden" name="gt_pb_license_action" value="activate">
 						<p>
 							<label for="license_key"><strong><?php esc_html_e( 'Or enter a new license key:', 'page-blocks-builder' ); ?></strong></label><br>
-							<input type="text" id="license_key" name="license_key" class="regular-text" placeholder="<?php esc_attr_e( 'Enter license key...', 'page-blocks-builder' ); ?>" style="margin-top: 4px;">
+							<input type="text" id="license_key" name="license_key" class="regular-text" placeholder="<?php esc_attr_e( 'Enter license key...', 'page-blocks-builder' ); ?>">
 						</p>
 						<p>
 							<input type="submit" class="button button-primary" value="<?php esc_attr_e( 'Activate License', 'page-blocks-builder' ); ?>">
@@ -673,7 +673,7 @@ class GT_PB_License_Manager {
 						<input type="hidden" name="gt_pb_license_action" value="activate">
 						<p>
 							<label for="license_key"><strong><?php esc_html_e( 'License Key', 'page-blocks-builder' ); ?></strong></label><br>
-							<input type="text" id="license_key" name="license_key" class="regular-text" placeholder="<?php esc_attr_e( 'Enter license key...', 'page-blocks-builder' ); ?>" style="margin-top: 4px;">
+							<input type="text" id="license_key" name="license_key" class="regular-text" placeholder="<?php esc_attr_e( 'Enter license key...', 'page-blocks-builder' ); ?>">
 						</p>
 						<p>
 							<input type="submit" class="button button-primary" value="<?php esc_attr_e( 'Activate License', 'page-blocks-builder' ); ?>">

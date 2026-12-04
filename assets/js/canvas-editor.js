@@ -146,6 +146,8 @@
 		if (!api.getBlockType('core/group') && wp.blockLibrary) wp.blockLibrary.registerCoreBlocks();
 		if (!api.getBlockType('gt-page-block/page-block')) api.registerBlockType('gt-page-block/page-block', { apiVersion:3, title:'Page Block', category:'design', attributes:options.config.pageBlockAttributes, save:function() { return null; } });
 		var caches = new Map(), snapshots = new Map(), selection = null, pendingMeasure = null, viewport = 'desktop', grid = false, noticeTimer = null, activeSectionUid = null, mobilePreview = null, previewReady = false, uploading = false;
+		var navigatorMode = !!options.navigator;
+		var paletteTrigger = null, paletteAnchorUid = '';
 		var inspectorView = 'design', inspectorBody = null, starterKit = win.gtPbCanvasPresets, inspectorId = token('pb-inspector-');
 		var panel = doc.createElement('div'); panel.className = 'pb-canvas-inspector'; options.container.appendChild(panel);
 		var rail = doc.createElement('div'); rail.className = 'pb-canvas-rail'; rail.setAttribute('aria-label','Canvas tools'); (options.canvas.querySelector('.md-pb-canvas-toolbar') || options.canvas).appendChild(rail);
@@ -153,8 +155,93 @@
 		var status = doc.createElement('div'); status.className = 'pb-canvas-notice'; status.setAttribute('role','status'); status.hidden = true; options.canvas.appendChild(status);
 		var palette = doc.createElement('div'); palette.className = 'pb-canvas-palette'; palette.hidden = true; options.canvas.appendChild(palette);
 		var welcome=doc.createElement('div');welcome.className='pb-canvas-welcome';welcome.hidden=true;welcome.innerHTML='<h2>Start your page</h2><p>Choose a starting section, then click anything on the canvas to make it yours.</p>';var welcomeActions=doc.createElement('div');welcomeActions.className='pb-canvas-welcome-actions';welcomeActions.append(button('Choose a section','plus',function() { showPalette(true); }),button('Start blank','layout',function() { newSection('blank'); }));welcome.appendChild(welcomeActions);options.canvas.appendChild(welcome);
+		var previewControl, scopeControl, scopeCue, scopePreview;
+		function updateResponsiveControls() {
+			if (!navigatorMode || !previewControl) return;
+			previewControl.value = options.getPreviewViewport();
+			scopeControl.value = viewport;
+			var limit = viewport === 'mobile' ? 480 : viewport === 'tablet' ? 768 : 0;
+			var presetWidth = Number(previewControl.value);
+			var width = presetWidth || frameWidth();
+			var globalAtMobile = viewport === 'desktop' && width > 0 && width <= 480;
+			previewControl.previousElementSibling.dataset.icon = presetWidth > 0 && presetWidth <= 480 ? 'device-mobile'
+				: presetWidth > 0 && presetWidth <= 992 ? 'device-tablet' : 'device-desktop';
+			scopePreview.hidden = !limit || (width > 0 && width <= limit);
+			scopePreview.title = 'Preview at ' + limit + 'px';
+			scopePreview.setAttribute('aria-label', scopePreview.title);
+			scopeControl.parentElement.classList.toggle('is-global', globalAtMobile);
+			scopeControl.title = globalAtMobile ? 'Styles apply to all screens' : 'Styles apply to. Text edits apply at every width.';
+			scopeControl.parentElement.title = scopeControl.title;
+			scopeCue.textContent = globalAtMobile
+				? 'Affects all screens' : limit ? 'Styles only. Text edits apply at every width.' : '';
+			scopeCue.hidden = !scopeCue.textContent;
+		}
+		if (navigatorMode) {
+			var responsive = doc.createElement('div');
+			responsive.className = 'md-pb-toolbar-viewport';
+			function select(label, glyph, values, change) {
+				var wrapper = doc.createElement('label'), control = doc.createElement('select');
+				var icon = doc.createElement('span');
+				icon.className = 'gt-pb-ui-icon';
+				icon.dataset.icon = glyph;
+				icon.setAttribute('aria-hidden', 'true');
+				wrapper.className = 'md-pb-chrome-select';
+				wrapper.title = label;
+				control.title = label;
+				control.setAttribute('aria-label', label);
+				wrapper.append(icon, control);
+				values.forEach(function(item) {
+					var option = doc.createElement('option');
+					option.value = item[0]; option.textContent = item[1]; control.appendChild(option);
+				});
+				control.addEventListener('change', function() { change(control.value); });
+				responsive.appendChild(wrapper);
+				return control;
+			}
+			previewControl = select('Preview width', 'device-desktop', [['desktop','Desktop'],['992','992px'],['768','768px'],['480','480px'],['360','360px']], function(value) {
+				options.setPreviewViewport(value);
+			});
+			scopeControl = select('Styles apply to', 'adjustments', [['desktop','All screens'],['tablet','Tablet ≤768px'],['mobile','Mobile ≤480px']], function(value) {
+				viewport = value;
+				render();
+				scopeControl.focus({ preventScroll: true });
+			});
+			scopePreview = button('Preview at target width', 'arrows-horizontal', function() {
+				options.setPreviewViewport(viewport === 'mobile' ? '480' : '768');
+			}, 'pb-canvas-button md-pb-chrome-icon');
+			scopeCue = doc.createElement('p');
+			scopeCue.id = token('pb-style-scope-');
+			scopeCue.className = 'md-pb-style-cue pb-canvas-sr-only';
+			scopeCue.setAttribute('aria-live', 'polite');
+			scopeControl.setAttribute('aria-describedby', scopeCue.id);
+			responsive.append(scopePreview, scopeCue);
+			(options.canvas.querySelector('.md-pb-canvas-toolbar') || options.canvas).appendChild(responsive);
+			updateResponsiveControls();
+		}
+
 		function notify(text, persistent) { if (noticeTimer) win.clearTimeout(noticeTimer); status.replaceChildren(); var copy = doc.createElement('span'); copy.textContent = text; status.append(copy,button('Dismiss notice','x',function() { status.hidden = true; })); status.hidden = false; if (!persistent) noticeTimer = win.setTimeout(function() { status.hidden = true; },6000); }
-		function showPalette(open) { palette.hidden = !open; addButton.setAttribute('aria-expanded',String(open)); if (open) { var header=options.canvas.querySelector('.md-pb-canvas-toolbar'), top=(header ? header.offsetHeight : 44) + 6; palette.style.top=top + 'px'; if (options.canvas.clientHeight) palette.style.maxHeight=Math.max(64,options.canvas.clientHeight - top - 12) + 'px'; paletteSearch.value=''; updatePalette(); paletteSearch.focus(); } }
+		function showPalette(open, trigger) {
+			palette.hidden = !open;
+			if (!open) cancelLibrarySearch();
+			if (open) {
+				paletteTrigger = trigger || addButton;
+				paletteAnchorUid = options.getSelectedUid ? options.getSelectedUid() : '';
+				paletteTrigger.setAttribute('aria-controls', palette.id);
+				paletteSearch.value = '';
+				if (!navigatorMode) {
+					var header = options.canvas.querySelector('.md-pb-canvas-toolbar'), top = (header ? header.offsetHeight : 44) + 6;
+					palette.style.top = top + 'px';
+					if (options.canvas.clientHeight) palette.style.maxHeight = Math.max(64, options.canvas.clientHeight - top - 12) + 'px';
+				}
+				updatePalette();
+				paletteSearch.focus();
+			}
+			(paletteTrigger || addButton).setAttribute('aria-expanded', String(open));
+		}
+		function closePicker() {
+			showPalette(false);
+			if (paletteTrigger && paletteTrigger.isConnected) paletteTrigger.focus({ preventScroll: true });
+		}
 		function frameWidth() { try { return options.getFrame().contentWindow.innerWidth; } catch(error) { return 0; } }
 		function button(label, icon, action, className) {
 			var b = doc.createElement('button'); b.type = 'button'; b.className = className || 'pb-canvas-button'; b.setAttribute('aria-label',label); b.title = label;
@@ -326,14 +413,20 @@
 		function addBlock(type) {
 			var s = current(), blocks = s && s.blocks, group = insertionGroup(s);
 			var simpleBlock=function() { if(type==='heading')return api.createBlock('core/heading',{content:'Your heading',level:2});if(type==='text')return api.createBlock('core/paragraph',{content:'Add your text here.'});if(type==='button')return api.createBlock('core/buttons',{},[api.createBlock('core/button',{text:'Learn more',url:'#'})]);if(type==='columns')return api.createBlock('core/columns',{},[api.createBlock('core/column',{},[api.createBlock('core/paragraph',{content:'First column'})]),api.createBlock('core/column',{},[api.createBlock('core/paragraph',{content:'Second column'})])]);return null; };
-			if (!s || !s.block) {
+			if (!s || !s.block || (navigatorMode && !group)) {
 				if(options.config.canEditNativeBlocks===false)return;
 				// A first block can create its own native section; no container lesson required.
-				if(type==='image') { chooseImage(function(image) { newSection('blank',api.createBlock('core/image',{id:image.id,url:image.url,alt:image.alt || ''})); });return; }
-				var initial=simpleBlock();if(initial)newSection('blank',initial);return;
+				var destination = navigatorMode ? paletteAnchorUid : '';
+				if(type==='image') { chooseImage(function(image) { newSection('blank',api.createBlock('core/image',{id:image.id,url:image.url,alt:image.alt || ''}), destination); });return; }
+				var initial=simpleBlock();if(initial)newSection('blank',initial,destination);return;
 			}
 			if (!group || !['core/group','core/column'].includes(group.name)) { notify('Select a Group or Column to add an element.'); return; }
+			var original = s.section.serialized;
 			function insert(block) {
+				if (navigatorMode && (!section(s.section.uid) || section(s.section.uid).serialized !== original)) {
+					notify('The destination changed. Choose the insertion point again.', true);
+					return;
+				}
 				nodeKey(block); showPalette(false);
 				if (/\bpb-freeform\b/.test(group.attributes.className || '')) { pendingMeasure = {sectionUid:s.section.uid,action:'insert',block:block}; frameMessage({type:'pb_canvas_measure',sectionUid:s.section.uid,path:findPath(blocks,group.clientId)}); return; }
 				var anchor=s.block;while(anchor && anchor!==group && !group.innerBlocks.includes(anchor)) { var found=locate(blocks,findPath(blocks,anchor.clientId));anchor=found && found.parent; }
@@ -424,6 +517,32 @@
 			if(inspectorView==='layers') { renderLayers(s);return true; }return false;
 		}
 		function breadcrumbs(s) {
+			if (navigatorMode) {
+				var trail = doc.createElement('nav');
+				trail.className = 'pb-canvas-breadcrumbs';
+				trail.setAttribute('aria-label', 'Selected section and block');
+				var sectionLabel = options.sectionName(s.section.uid);
+				trail.appendChild(doc.createTextNode(sectionLabel));
+				if (s.block && selection.nativePath.indexOf('.') !== -1) {
+					selection.nativePath.split('.').slice(1).forEach(function(_, index, tail) {
+						var path = selection.nativePath.split('.').slice(0, index + 2).join('.');
+						var found = locate(s.blocks, path);
+						if (!found) return;
+						var attrs = found.block.attributes;
+						var label = attrs.metadata && attrs.metadata.name ||
+							(found.block.name === 'core/column' ? ['First column', 'Second column', 'Third column'][found.index] : '') ||
+							LABELS[found.block.name] || found.block.name;
+						trail.appendChild(doc.createTextNode(' › '));
+						if (index === tail.length - 1) { trail.appendChild(doc.createTextNode(label)); return; }
+						trail.appendChild(button(label, '', function() {
+							selection = { sectionUid: s.section.uid, nativePath: path };
+							render(); sync();
+						}));
+					});
+				}
+				panel.appendChild(trail);
+				return;
+			}
 			if(!s.block || !selection.nativePath.includes('.'))return;
 			var nav=doc.createElement('nav');nav.className='pb-canvas-breadcrumbs';nav.setAttribute('aria-label','Selected block parents');var parts=selection.nativePath.split('.');
 			parts.forEach(function(_,i) { if(i===parts.length-1)return;var path=parts.slice(0,i+1).join('.'),found=locate(s.blocks,path);if(!found)return;var name=LABELS[found.block.name]||found.block.name,b=button(name,'',function() { selection={sectionUid:s.section.uid,nativePath:path};render();frameMessage({type:'pb_canvas_select_native',sectionUid:s.section.uid,path:path}); });if(i===parts.length-1)b.setAttribute('aria-current','true');nav.appendChild(b); });panel.appendChild(nav);
@@ -458,8 +577,10 @@
 		function render() {
 			var focusedName = panel.contains(doc.activeElement) && doc.activeElement.getAttribute('name');
 			if (options.getSelectedUid) { var uid=options.getSelectedUid(); if (uid !== activeSectionUid) { activeSectionUid=uid; var selectedSection=section(uid); selection = selectedSection && selectedSection.kind === 'foreign' && SUPPORTED.includes(selectedSection.blockName) ? {sectionUid:uid,nativePath:'0'} : null; } }
-			var scroll = options.container.scrollTop; panel.replaceChildren();inspectorBody=null; rail.hidden = !options.isEnabled(); panel.hidden = !options.isEnabled(); widthNote.hidden = !options.isEnabled();welcome.hidden=!options.isEnabled() || options.config.canEditNativeBlocks===false || !options.getSections().every(function(section) { return section.kind!=='foreign' && !section.blockId && !section.blockSlug && !section.phpExec && !section.format && !section.visualData && [section.content,section.css,section.js].every(function(value) { return !String(value || '').trim(); }); }); if (!options.isEnabled()) { showPalette(false); status.hidden = true; return; }
+			var scrollTarget = options.container.closest('.md-pb-outline-inspector') || options.container;
+			var scroll = scrollTarget.scrollTop; panel.replaceChildren();inspectorBody=null; rail.hidden = !options.isEnabled() && !navigatorMode; panel.hidden = !options.isEnabled(); widthNote.hidden = !options.isEnabled();welcome.hidden=navigatorMode || !options.isEnabled() || options.config.canEditNativeBlocks===false || !options.getSections().every(function(section) { return section.kind!=='foreign' && !section.blockId && !section.blockSlug && !section.phpExec && !section.format && !section.visualData && [section.content,section.css,section.js].every(function(value) { return !String(value || '').trim(); }); }); if (navigatorMode) { gridButton.hidden = !options.isEnabled(); updateResponsiveControls(); }
 			updateHistory();
+			if (!options.isEnabled()) { if (!navigatorMode) showPalette(false); status.hidden = true; return; }
 			var s = current();
 			var header = doc.createElement('div'); header.className = 'pb-canvas-inspector-header'; header.innerHTML = '<strong>Design</strong><span>Click to select · double-click to edit text</span>'; if(!s)panel.appendChild(header);
 			if (!s) {
@@ -476,12 +597,12 @@
 					}));
 				}
 				if ((selection || options.config.canEditNativeBlocks === false) && options.config.editPostUrl) { var link=doc.createElement('a'); link.className='pb-canvas-button'; link.href=options.config.editPostUrl; link.target='_blank'; link.rel='noopener'; link.innerHTML=(options.config.icons['external-link'] || '')+'<span>WordPress editor</span>'; panel.appendChild(link); }
-				if (options.config.canEditNativeBlocks !== false) panel.appendChild(button('Add visual section','plus',function() { showPalette(true); })); return;
+				if (!navigatorMode && options.config.canEditNativeBlocks !== false) panel.appendChild(button('Add visual section','plus',function() { showPalette(true); })); return;
 			}
 			breadcrumbs(s);
 			var title = doc.createElement('div'); title.className = 'pb-canvas-selection-title'; title.textContent = s.block ? LABELS[s.block.name] || s.block.name : selection.tagName.toUpperCase(); panel.appendChild(title);
 			if (s.block) {
-				var actions = doc.createElement('div'); actions.className = 'pb-canvas-actions'; [['up','Move up in reading order','chevron-up'],['down','Move down in reading order','chevron-down'],['duplicate','Duplicate','copy'],['delete','Delete','trash']].forEach(function(a) { var b=button(a[1],a[2],function() { action(a[0]); }); if (a[0] === 'up' || a[0] === 'down') { var next=neighbor(s,a[0] === 'up' ? -1 : 1); b.disabled = next < 0 || next >= s.found.list.length; } if (a[0] === 'duplicate' && s.found.parent && /\bpb-freeform\b/.test(s.found.parent.attributes.className || '') && frameWidth() <= 768) { b.disabled = true; b.title='Switch to a desktop preview to duplicate this freeform element.'; } actions.appendChild(b); }); [['Copy element','copy',function(){copySelection(false);}],['Cut element','cut',function(){copySelection(true);}],['Paste elements','clipboard',function(){pasteClipboard();}]].forEach(function(item){actions.appendChild(button(item[0],item[1],item[2]));});panel.appendChild(actions);
+				var actions = doc.createElement('div'); actions.className = 'pb-canvas-actions'; [['up','Move up in reading order','chevron-up'],['down','Move down in reading order','chevron-down'],['duplicate','Duplicate','copy'],['delete','Delete','trash']].forEach(function(a) { var label = navigatorMode && (a[0] === 'duplicate' || a[0] === 'delete') ? a[1] + ' ' + (LABELS[s.block.name] || s.block.name).toLowerCase() : a[1]; var b=button(label,a[2],function() { action(a[0]); }); if (a[0] === 'up' || a[0] === 'down') { var next=neighbor(s,a[0] === 'up' ? -1 : 1); b.disabled = next < 0 || next >= s.found.list.length; } if (a[0] === 'duplicate' && s.found.parent && /\bpb-freeform\b/.test(s.found.parent.attributes.className || '') && frameWidth() <= 768) { b.disabled = true; b.title='Switch to a desktop preview to duplicate this freeform element.'; } actions.appendChild(b); }); [['Copy element','copy',function(){copySelection(false);}],['Cut element','cut',function(){copySelection(true);}],['Paste elements','clipboard',function(){pasteClipboard();}]].forEach(function(item){actions.appendChild(button(item[0],item[1],item[2]));});panel.appendChild(actions);
 				if(inspectorNavigation(s)) { options.container.scrollTop=0;return; }
 			}
 			var contentGroup = group('Content'), attrs = s.block && s.block.attributes;
@@ -503,9 +624,16 @@
 			if (s.block && ['core/video','core/audio','core/file'].includes(s.block.name)) { contentGroup.hidden=false; field(contentGroup,'Media URL',attrs.src || attrs.href || '',function(value) { if (!safeURL(value,true)) return false; attrs[s.block.name === 'core/file' ? 'href' : 'src']=value; delete attrs.id; commit(s.section,s.blocks,true,false); }); }
 			if (!texty && !image && !(s.block && s.block.name === 'core/button')) contentGroup.hidden = true;
 			if (s.block && ['core/video','core/audio','core/file'].includes(s.block.name)) contentGroup.hidden=false;
-			var styles=group('Style'),scope=field(styles,'Apply to',viewport,function(v) { viewport=v; if (options.setPreviewViewport) options.setPreviewViewport(v === 'desktop' ? 'desktop' : v === 'tablet' ? '768' : '480'); render(); },[['desktop','All screens'],['tablet','Tablet ≤768px'],['mobile','Mobile ≤480px']]);
-			var scopeBar=iconChoices(styles,scope,[['desktop','All screens','device-desktop'],['tablet','Tablet ≤768px','device-tablet'],['mobile','Mobile ≤480px','device-mobile']],'Style viewport');
-			var styleHint=doc.createElement('p'); styleHint.textContent='Lengths accept px, rem, or a number for pixels. Clear a value to inherit.'; styleHint.hidden=true;var help=button('Style help','info-circle',function() { styleHint.hidden=!styleHint.hidden;help.setAttribute('aria-expanded',String(!styleHint.hidden)); });help.setAttribute('aria-expanded','false');help.classList.add('pb-canvas-style-help');scopeBar.appendChild(help);styles.appendChild(styleHint);
+			var styles = group('Style'), scopeBar = null;
+			if (!navigatorMode) {
+				var scope = field(styles, 'Apply to', viewport, function(v) {
+					viewport = v;
+					if (options.setPreviewViewport) options.setPreviewViewport(v === 'desktop' ? 'desktop' : v === 'tablet' ? '768' : '480');
+					render();
+				}, [['desktop','All screens'],['tablet','Tablet ≤768px'],['mobile','Mobile ≤480px']]);
+				scopeBar = iconChoices(styles,scope,[['desktop','All screens','device-desktop'],['tablet','Tablet ≤768px','device-tablet'],['mobile','Mobile ≤480px','device-mobile']],'Style viewport');
+			}
+			var styleHint=doc.createElement('p'); styleHint.textContent='Lengths accept px, rem, or a number for pixels. Clear a value to inherit.'; styleHint.hidden=true;var help=button('Style help','info-circle',function() { styleHint.hidden=!styleHint.hidden;help.setAttribute('aria-expanded',String(!styleHint.hidden)); });help.setAttribute('aria-expanded','false');help.classList.add('pb-canvas-style-help');(scopeBar || styles).appendChild(help);styles.appendChild(styleHint);
 			var layoutGroup=group('Layout'), owner=s.block && insertionGroup(s);
 			if (owner && owner.name === 'core/group') {
 				var freeform=/\bpb-freeform\b/.test(owner.attributes.className || ''),ownerPath=findPath(s.blocks,owner.clientId);
@@ -548,47 +676,121 @@
 				var alignValue=ruleValue(s.block ? alignHelper && alignHelper.attributes.css || '' : s.section.css || '',alignKey,'text-align',viewport);
 				if (!alignValue && s.block && viewport === 'desktop') alignValue=attrs.style && attrs.style.typography && attrs.style.typography.textAlign || attrs.textAlign || (/^(left|center|right|start|end)$/.test(attrs.align || '') ? attrs.align : '');
 				var alignment=field(typographyGroup,'Text alignment',alignValue,function(v) { return setStyle(s,'text-align',v); },[['','Inherit'],['left','Left'],['center','Center'],['right','Right']]);iconChoices(typographyGroup,alignment,[['','Inherit alignment','typography'],['left','Align left','align-left'],['center','Align center','align-center'],['right','Align right','align-right']],'Text alignment'); }
-			options.container.scrollTop = scroll;
+			scrollTarget.scrollTop = scroll;
 			if (focusedName) { var focused=panel.querySelector('[name="' + focusedName + '"]'); if (focused) focused.focus({preventScroll:true}); }
 		}
-		function newSection(kind, firstBlock) {
+		function newSection(kind, firstBlock, anchorUid) {
 			if(options.config.canEditNativeBlocks===false)return;
 			kind=typeof kind==='string'?kind:'hero';
 			var root=starterKit?starterKit.create(api,kind):kind==='blank'?api.createBlock('core/group',{tagName:'section',layout:{type:'default'},metadata:{name:'Blank section'},style:{spacing:{padding:'32px',blockGap:'24px'}}}):api.parse(createSection(api,win.gtPbCanvasLayout,kind))[0];
 			if(firstBlock)root.innerBlocks.push(firstBlock);
-			var uid=options.addSection(api.serialize([root]),selection && selection.sectionUid,root.attributes.metadata && root.attributes.metadata.name);
+			var uid=options.addSection(api.serialize([root]), navigatorMode ? (anchorUid || paletteAnchorUid) : selection && selection.sectionUid,root.attributes.metadata && root.attributes.metadata.name);
+			if (!uid) return;
 			selection={sectionUid:uid,nativePath:firstBlock?'0.0':'0'};inspectorView='design';showPalette(false);render();
 		}
-		var addButton = button('Add','plus',function() { showPalette(palette.hidden); }); palette.id = token('pb-canvas-add-'); addButton.setAttribute('aria-expanded','false'); addButton.setAttribute('aria-controls',palette.id); rail.appendChild(addButton);
+		var addButton = button('Add','plus',function() { showPalette(palette.hidden); }); palette.id = token('pb-canvas-add-'); addButton.setAttribute('aria-expanded','false'); addButton.setAttribute('aria-controls',palette.id); if (!navigatorMode) rail.appendChild(addButton);
 		var gridButton = button('Grid','grid-dots',function() { grid = !grid; this.setAttribute('aria-pressed',grid ? 'true' : 'false'); sync(); }); gridButton.setAttribute('aria-pressed','false'); rail.appendChild(gridButton);
 		var undoButton = button('Undo','arrow-back-up',function() { options.undo(); render(); }), redoButton = button('Redo','arrow-forward-up',function() { options.redo(); render(); }); rail.append(undoButton,redoButton);
 		function updateHistory() { if (undoButton) undoButton.disabled = !options.canUndo(); if (redoButton) redoButton.disabled = !options.canRedo(); }
-		var paletteHeading=doc.createElement('div');paletteHeading.className='pb-canvas-palette-heading';var paletteTitle=doc.createElement('strong');paletteTitle.textContent='Add to your page';paletteHeading.append(paletteTitle,button('Close Add menu','x',function() { showPalette(false);addButton.focus(); }));palette.appendChild(paletteHeading);if(options.openLibrary){var libraryButton=button('Browse library','books',function(){showPalette(false);options.openLibrary();});palette.appendChild(libraryButton);}
+		var paletteHeading=doc.createElement('div');paletteHeading.className='pb-canvas-palette-heading';var paletteTitle=doc.createElement('strong');paletteTitle.textContent='Add to your page';paletteHeading.append(paletteTitle,button('Close Add menu','x',closePicker));palette.appendChild(paletteHeading);if(options.openLibrary) {
+			var libraryButton = button(navigatorMode ? 'Search library items' : 'Browse library', 'books', function() {
+				closePicker();
+				options.openLibrary(navigatorMode ? paletteAnchorUid : '', navigatorMode ? paletteSearch.value : '');
+			});
+			palette.appendChild(libraryButton);
+		}
 		var paletteSearch=doc.createElement('input');paletteSearch.type='search';paletteSearch.name='pb-canvas-search';paletteSearch.className='pb-canvas-search';paletteSearch.placeholder='Search blocks and sections';paletteSearch.setAttribute('aria-label','Search blocks and sections');paletteSearch.addEventListener('input',updatePalette);palette.appendChild(paletteSearch);
 		var paletteHint=doc.createElement('p');palette.appendChild(paletteHint);
 		var blockOptions=doc.createElement('section');blockOptions.className='pb-canvas-palette-group';blockOptions.innerHTML='<strong>Blocks</strong>';var blockGrid=doc.createElement('div');blockGrid.className='pb-canvas-block-options';blockOptions.appendChild(blockGrid);palette.appendChild(blockOptions);
 		[['heading','Heading','typography','title'],['text','Text','text-caption','paragraph copy'],['image','Image','photo','photo picture media'],['button','Button','click','link action'],['columns','Columns','layout','layout row']].forEach(function(a) { var b=button(a[1],a[2],function() { addBlock(a[0]); });b.dataset.search=(a[1]+' '+a[3]).toLowerCase();b.dataset.insertBlock=a[0];blockGrid.appendChild(b); });
+		var codeOptions = doc.createElement('section');
+		if (navigatorMode) {
+			codeOptions.className = 'pb-canvas-palette-group';
+			codeOptions.appendChild(doc.createTextNode('Code sections'));
+			var codeOption = button('Blank code section', 'code', function() {
+				showPalette(false);
+				options.addCodeSection(paletteAnchorUid);
+			});
+			codeOption.dataset.search = 'blank code section html css javascript';
+			codeOptions.appendChild(codeOption);
+			palette.appendChild(codeOptions);
+		}
 		var presetOptions=doc.createElement('section');presetOptions.className='pb-canvas-palette-group';presetOptions.innerHTML='<strong>Starting sections</strong>';palette.appendChild(presetOptions);
 		(starterKit?starterKit.items:[{id:'blank',label:'Blank section',description:'Start with an empty section',icon:'layout',keywords:'empty'},{id:'hero',label:'Introduction',description:'A heading, message, and button',icon:'typography',keywords:'hero'}]).forEach(function(item) { var b=button(item.label,item.icon,function() { newSection(item.id); },'pb-canvas-button pb-canvas-preset-option'),description=doc.createElement('small');description.textContent=item.description;b.appendChild(description);b.dataset.search=(item.label+' '+item.description+' '+item.keywords).toLowerCase();b.dataset.preset=item.id;presetOptions.appendChild(b); });
 		var noResults=doc.createElement('p');noResults.textContent='No matches. Try “text”, “image”, or “columns”.';noResults.hidden=true;palette.appendChild(noResults);
+		var libraryResults = doc.createElement('section');
+		var libraryMatches = '', libraryTimer, libraryRequest;
+		libraryResults.className = 'pb-canvas-palette-group';
+		libraryResults.hidden = true;
+		if (navigatorMode && options.searchLibraryItems) palette.insertBefore(libraryResults, noResults);
+
+		function cancelLibrarySearch() {
+			if (libraryTimer) win.clearTimeout(libraryTimer);
+			if (libraryRequest) libraryRequest.abort();
+			libraryMatches = '';
+			libraryResults.hidden = true;
+		}
+
+		function searchLibrary(query, localCount) {
+			if (!libraryResults.isConnected || palette.hidden) return;
+			if (query === libraryMatches) {
+				noResults.hidden = localCount > 0 || !libraryResults.hidden;
+				return;
+			}
+			cancelLibrarySearch();
+			if (query.length < 2) return;
+			libraryMatches = query;
+			libraryTimer = win.setTimeout(function() {
+				var request = new win.AbortController();
+				libraryRequest = request;
+				options.searchLibraryItems(query, request.signal).then(function(items) {
+					if (request.signal.aborted || palette.hidden || query !== libraryMatches) return;
+					var heading = doc.createElement('strong');
+					heading.textContent = 'Library items';
+					libraryResults.replaceChildren(heading);
+					items.forEach(function(item) {
+						libraryResults.appendChild(button(item.title || 'Untitled library item', 'books', function() {
+							closePicker();
+							options.openLibrary(paletteAnchorUid, query, item.id);
+						}));
+					});
+					libraryResults.hidden = !items.length;
+					if (items.length) noResults.hidden = true;
+				}).catch(function() {
+					// Local choices remain available if the library lookup fails.
+				});
+			}, 250);
+		}
+
 		function updatePalette() {
 			var target=insertionGroup(current()),mobile=target && /\bpb-freeform\b/.test(target.attributes.className || '') && frameWidth()<=768,query=paletteSearch.value.trim().toLowerCase(),visible=0;
-			paletteHint.textContent=mobile?'Switch to Desktop to arrange this Freeform section, or add a new section.':target?'Adds after the selected block, or inside a selected container.':'Pick a block to start, or choose a ready-made section.';
-			Array.from(palette.querySelectorAll('[data-search]')).forEach(function(b) { b.hidden=query && !b.dataset.search.includes(query);b.disabled=options.config.canEditNativeBlocks===false || !!(b.dataset.insertBlock && mobile);if(!b.hidden)visible++; });
-			blockOptions.hidden=!Array.from(blockGrid.children).some(function(b) { return !b.hidden; });presetOptions.hidden=!Array.from(presetOptions.querySelectorAll('button')).some(function(b) { return !b.hidden; });noResults.hidden=visible>0;
+			if (navigatorMode) {
+				var destination = options.isEmpty() ? 'Start of page' : 'After: ' + options.sectionName(paletteAnchorUid);
+				var name = target && target.attributes.metadata && target.attributes.metadata.name;
+				if (target && !name) name = LABELS[target.name] || target.name;
+				paletteHint.textContent = target
+					? 'Blocks inside: ' + name + ' · Sections ' + destination
+					: destination;
+				if (mobile) paletteHint.textContent = 'Switch to Desktop to add blocks inside this freeform layout. Sections go after the current section.';
+			} else {
+				paletteHint.textContent=mobile?'Switch to Desktop to arrange this Freeform section, or add a new section.':target?'Adds after the selected block, or inside a selected container.':'Pick a block to start, or choose a ready-made section.';
+			}
+			Array.from(palette.querySelectorAll('[data-search]')).forEach(function(b) { b.hidden=query && !b.dataset.search.includes(query);b.disabled=(b !== codeOption && options.config.canEditNativeBlocks===false) || !!(b.dataset.insertBlock && mobile);if(!b.hidden)visible++; });
+			blockOptions.hidden=!Array.from(blockGrid.children).some(function(b) { return !b.hidden; });presetOptions.hidden=!Array.from(presetOptions.querySelectorAll('button')).some(function(b) { return !b.hidden; });if (codeOption) codeOptions.hidden = codeOption.hidden; noResults.hidden=visible>0;
+			searchLibrary(query, visible);
 		}
 
 		updatePalette();
-		doc.addEventListener('keydown',function(event) { if (event.key === 'Escape' && !palette.hidden) { event.preventDefault(); showPalette(false); addButton.focus(); } });
-		doc.addEventListener('pointerdown',function(event) { if (!palette.hidden && !palette.contains(event.target) && !addButton.contains(event.target)) showPalette(false); });
+		doc.addEventListener('keydown',function(event) { if (event.key === 'Escape' && !palette.hidden) { event.preventDefault(); closePicker(); } });
+		doc.addEventListener('pointerdown',function(event) { if (!palette.hidden && !palette.contains(event.target) && !(paletteTrigger || addButton).contains(event.target)) showPalette(false); });
 		function handleMessage(message) {
 			if (message && message.type === 'pb_canvas_files_disabled') { notify('Switch to Visual mode to drop media onto the page.',true); return true; }
 			if (!message || (!options.isEnabled() && message.type !== 'pb_canvas_text')) return false;
 			if(message.type==='pb_canvas_clipboard'){if(message.sectionUid){if(!fresh(message.sectionUid))return true;selection=message;}if(message.action==='paste'){if(options.clipboardRead)options.clipboardRead(message.text).then(pasteClipboard).catch(function(error){notify(error.message,true);});}else copySelection(message.action==='cut');return true;}
 			if (message.type === 'pb_canvas_clear') { selection = null; showPalette(false); render(); return true; }
 			if (message.type === 'pb_canvas_inspect') { render(); var input=panel.querySelector('input,textarea,select'); if (input) input.focus(); return true; }
-			if (message.type === 'pb_canvas_viewport') { widthNote.textContent=Math.round(message.width) + 'px'; widthNote.setAttribute('aria-label','Canvas width ' + Math.round(message.width) + ' pixels'); var mobile=message.width <= 768; if (mobile !== mobilePreview) { mobilePreview=mobile; render(); if (!palette.hidden) updatePalette(); } return true; }
-			if (message.type === 'pb_canvas_select') { if (!fresh(message.sectionUid)) return true; options.selectSection(message.sectionUid); selection = message; status.hidden = true; showPalette(false); render(); sync(); return true; }
+			if (message.type === 'pb_canvas_viewport') { widthNote.textContent=Math.round(message.width) + 'px'; widthNote.setAttribute('aria-label','Canvas width ' + Math.round(message.width) + ' pixels'); if (navigatorMode) updateResponsiveControls(); var mobile=message.width <= 768; if (mobile !== mobilePreview) { mobilePreview=mobile; render(); if (!palette.hidden) updatePalette(); } return true; }
+			if (message.type === 'pb_canvas_select') { if (!fresh(message.sectionUid)) return true; options.selectSection(message.sectionUid); selection = message; if (options.onElementSelected) options.onElementSelected(); status.hidden = true; showPalette(false); render(); sync(); return true; }
 			if (message.type === 'pb_canvas_measure_result') { if (pendingMeasure && pendingMeasure.sectionUid === message.sectionUid) { var p=pendingMeasure; pendingMeasure=null; layoutCommit(message,p); } return true; }
 			if (message.type === 'pb_canvas_layout') { layoutCommit(message); return true; }
 			if (message.type === 'pb_canvas_reorder') { reorder(message); return true; }
@@ -610,7 +812,8 @@
 			else if (selection && selection.sourcePath) frameMessage({type:'pb_canvas_select_source',sectionUid:selection.sectionUid,path:selection.sourcePath,tagName:selection.tagName});
 			else if (!selection) frameMessage({type:'pb_canvas_clear'});
 		}
-		return { copySelection:copySelection, pasteClipboard:pasteClipboard, render:render, handleMessage:handleMessage, sync:sync, notify:notify, selectSectionRoot:function(uid) { var target=section(uid);if(!target || target.kind!=='foreign')return;activeSectionUid=uid;selection={sectionUid:uid,nativePath:'0'};inspectorView='design';options.container.scrollTop=0;render();sync(); }, updateHistory:updateHistory, clearSelection:function() { selection=null; }, invalidate:function() { previewReady=false; snapshots.clear(); selection=null; frameMessage({type:'pb_canvas_clear'}); sync(); render(); } };
+		return { openPicker: function(trigger) { if (palette.hidden) showPalette(true, trigger); else closePicker(); },
+			updateResponsive: updateResponsiveControls, copySelection:copySelection, pasteClipboard:pasteClipboard, render:render, handleMessage:handleMessage, sync:sync, notify:notify, selectSectionRoot:function(uid) { var target=section(uid);if(!target || target.kind!=='foreign')return;activeSectionUid=uid;selection={sectionUid:uid,nativePath:'0'};inspectorView='design';options.container.scrollTop=0;render();sync(); }, updateHistory:updateHistory, clearSelection:function() { selection=null; }, invalidate:function() { previewReady=false; snapshots.clear(); selection=null; frameMessage({type:'pb_canvas_clear'}); sync(); render(); } };
 	}
 	function cleanInline(html,doc) {
 		var holder = doc.createElement('div'), output = doc.createElement('div'), hasText = false, lineBreak = false, pendingBreak = false; holder.innerHTML = html;

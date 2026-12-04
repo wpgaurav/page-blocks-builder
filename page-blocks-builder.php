@@ -4,7 +4,7 @@
  * Plugin URI: https://gauravtiwari.org/product/gt-page-blocks-builder/
  * Update URI: https://gauravtiwari.org/product/gt-page-blocks-builder/
  * Description: Standalone visual Page Blocks builder with HTML/CSS/JS sections synced to Gutenberg block content.
- * Version: 4.2.2
+ * Version: 4.3.0
  * Author: Gaurav Tiwari
  * Author URI: https://gauravtiwari.org
  * Text Domain: page-blocks-builder
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 if ( ! defined( 'GT_PB_BUILDER_VERSION' ) ) {
-	define( 'GT_PB_BUILDER_VERSION', '4.2.2' );
+	define( 'GT_PB_BUILDER_VERSION', '4.3.0' );
 }
 
 if ( ! defined( 'GT_PB_BUILDER_FILE' ) ) {
@@ -428,6 +428,9 @@ if ( ! function_exists( 'md_page_blocks_builder_url' ) ) {
 class GT_Page_Blocks_Builder {
 	const BLOCK_NAME = 'gt-page-block/page-block';
 
+	/** Whether this request is rendering an unsaved editor document. */
+	private $document_preview = false;
+
 	/** Ceiling on the whole-page code the assistant is handed, in bytes. */
 	const AI_PAGE_CONTEXT_LIMIT = 60000;
 
@@ -484,11 +487,17 @@ class GT_Page_Blocks_Builder {
 	private $inline_css_done = array();
 
 	/**
-	 * Parsed blocks cache for the current request.
+	 * Page Blocks discovered in the current singular document.
 	 *
 	 * @var array|null
 	 */
-	private $parsed_blocks = null;
+	private $document_page_blocks = null;
+
+	/** @var array<string,object|null> Reference lookups for this request. */
+	private $library_references = array();
+
+	/** @var array<string,array> Theme stylesheet inventories keyed by theme directories. */
+	private $theme_style_files = array();
 
 	/**
 	 * Cached upload directory info for asset files.
@@ -519,6 +528,7 @@ class GT_Page_Blocks_Builder {
 		require_once GT_PB_BUILDER_DIR . 'includes/class-section-css.php';
 		require_once GT_PB_BUILDER_DIR . 'includes/class-performance.php';
 		require_once GT_PB_BUILDER_DIR . 'includes/class-canvas-editor.php';
+		require_once GT_PB_BUILDER_DIR . 'includes/class-editor-design.php';
 		require_once GT_PB_BUILDER_DIR . 'includes/class-native-content.php';
 		require_once GT_PB_BUILDER_DIR . 'includes/class-agent.php';
 
@@ -526,6 +536,7 @@ class GT_Page_Blocks_Builder {
 		gt_pb_css_loader::init();
 		gt_pb_functionalities_compat::init();
 		gt_pb_section_css::init();
+		GT_PB_Editor_Design::init();
 
 		// plugins_loaded, not admin_init: WP-CLI, cron and the REST API never
 		// touch wp-admin, and every one of them needs the table to exist.
@@ -539,12 +550,15 @@ class GT_Page_Blocks_Builder {
 		// point of doing the i18n work at all.
 		add_action( 'init', array( $this, 'load_textdomain' ) );
 		add_action( 'init', array( $this, 'register_block' ) );
+		add_filter( 'pre_render_block', array( 'GT_PB_Canvas_Editor', 'hide_native_section' ), 10, 2 );
 		add_filter( 'block_categories_all', array( $this, 'register_block_category' ), 10, 1 );
 		add_action( 'enqueue_block_editor_assets', array( $this, 'enqueue_block_editor_assets' ) );
 
 		add_filter( 'template_include', array( $this, 'builder_template_include' ), 0 );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue_builder_assets' ), 1 );
 		add_action( 'template_redirect', array( $this, 'frontend_builder_preview' ), -1 );
+		add_action( 'pre_get_posts', array( $this, 'include_editor_auto_draft_in_preview' ) );
+		add_action( 'template_redirect', array( $this, 'frontend_document_preview' ), -2 );
 		add_action( 'admin_bar_menu', array( $this, 'add_builder_admin_bar_link' ), 80 );
 
 		add_action( 'wp_ajax_md_page_blocks_builder_apply', array( $this, 'ajax_builder_apply' ) );
@@ -591,6 +605,8 @@ class GT_Page_Blocks_Builder {
 		add_action( 'deleted_post', array( __CLASS__, 'flush_block_usage_counts' ) );
 		add_action( 'gt_pb_block_saved', array( __CLASS__, 'flush_block_usage_counts' ) );
 		add_action( 'gt_pb_block_deleted', array( __CLASS__, 'flush_block_usage_counts' ) );
+		add_action( 'gt_pb_block_saved', array( $this, 'clear_library_references' ), 0, 0 );
+		add_action( 'gt_pb_block_deleted', array( $this, 'clear_library_references' ), 0, 0 );
 
 		// The blank canvas owns its document shell, so it also works with block themes.
 		add_filter( 'theme_templates', array( $this, 'register_page_templates' ), 10, 4 );
@@ -688,6 +704,9 @@ class GT_Page_Blocks_Builder {
 	 * Register block type.
 	 */
 	public function register_block() {
+		$ui_style = 'assets/css/ui.css';
+		wp_register_style( 'gt-pb-ui', GT_PB_BUILDER_URL . $ui_style, array(), filemtime( GT_PB_BUILDER_DIR . $ui_style ) );
+
 		// The block's own editor chrome (badges, library-link panel, preview
 		// frame, code toggles) renders inside the block canvas. Since WP 6.3
 		// that canvas is an iframe, and styles enqueued on
@@ -700,10 +719,7 @@ class GT_Page_Blocks_Builder {
 			wp_register_style(
 				'gt-page-block-editor',
 				GT_PB_BUILDER_URL . 'assets/css/block-editor.css',
-				// dashicons is a dependency, not a nicety: the device-preview
-				// and dark-scheme controls are dashicon glyphs, and inside the
-				// canvas iframe they render as blank squares without it.
-				array( 'dashicons' ),
+				array( 'dashicons', 'gt-pb-ui' ),
 				filemtime( $style_path )
 			);
 		}
@@ -746,6 +762,8 @@ class GT_Page_Blocks_Builder {
 				// another site pointed at whatever row happened to hold that
 				// id - usually nothing, rendering blank. A slug travels.
 				'blockSlug'         => array( 'type' => 'string', 'default' => '' ),
+				'sectionHidden'     => array( 'type' => 'boolean', 'default' => false ),
+				'localCopy'         => array( 'type' => 'boolean', 'default' => false ),
 
 				// Opt in to display conditions for this placement. Off by
 				// default on purpose: conditions govern theme positions today,
@@ -849,6 +867,9 @@ class GT_Page_Blocks_Builder {
 						: '',
 				)
 			);
+
+			$workspace_post_id = $post_id ?: get_the_ID();
+			$this->enqueue_editor_workspace( $workspace_post_id, $editor_settings );
 		}
 
 		// Also load it in the outer admin document, for the parts of the UI
@@ -860,12 +881,87 @@ class GT_Page_Blocks_Builder {
 				wp_register_style(
 					'gt-page-block-editor',
 					GT_PB_BUILDER_URL . 'assets/css/block-editor.css',
-					array( 'dashicons' ),
+					array( 'dashicons', 'gt-pb-ui' ),
 					filemtime( $style_path )
 				);
 			}
 			wp_enqueue_style( 'gt-page-block-editor' );
 		}
+	}
+
+	private function enqueue_editor_workspace( $post_id, $editor_settings ) {
+		$nonce = $post_id ? wp_create_nonce( gt_page_blocks_preview_nonce_action( $post_id ) ) : '';
+		if ( ! $this->can_access_preview( $post_id, $nonce ) ) {
+			return;
+		}
+
+		$script = 'assets/js/editor-workspace.js';
+		$style  = 'assets/css/editor-workspace.css';
+		$conversion = 'assets/js/canvas-conversion.js';
+		$source_dom = 'assets/js/preview-dom.js';
+		$source_editor = 'assets/js/editor-source-preview.js';
+		$canvas_styles = 'assets/js/canvas-editor.js';
+		$design = 'assets/js/editor-design.js';
+		$library = 'assets/js/editor-library.js';
+		$layout = 'assets/js/canvas-layout.js';
+		$placement = 'assets/js/editor-placement.js';
+		$this->enqueue_section_starters();
+		wp_enqueue_script( 'gt-pb-editor-conversion', GT_PB_BUILDER_URL . $conversion, array( 'wp-blocks' ), filemtime( GT_PB_BUILDER_DIR . $conversion ), true );
+		wp_enqueue_script( 'gt-pb-editor-source-dom', GT_PB_BUILDER_URL . $source_dom, array(), filemtime( GT_PB_BUILDER_DIR . $source_dom ), true );
+		wp_enqueue_script( 'gt-pb-editor-canvas-styles', GT_PB_BUILDER_URL . $canvas_styles, array(), filemtime( GT_PB_BUILDER_DIR . $canvas_styles ), true );
+		wp_enqueue_script( 'gt-pb-editor-source-preview', GT_PB_BUILDER_URL . $source_editor, array( 'gt-pb-editor-source-dom', 'gt-pb-editor-canvas-styles' ), filemtime( GT_PB_BUILDER_DIR . $source_editor ), true );
+		wp_enqueue_script( 'gt-pb-editor-layout', GT_PB_BUILDER_URL . $layout, array(), filemtime( GT_PB_BUILDER_DIR . $layout ), true );
+		wp_enqueue_script( 'gt-pb-editor-placement', GT_PB_BUILDER_URL . $placement, array( 'gt-pb-editor-layout', 'gt-pb-editor-source-preview' ), filemtime( GT_PB_BUILDER_DIR . $placement ), true );
+		wp_enqueue_script(
+			'gt-pb-editor-workspace',
+			GT_PB_BUILDER_URL . $script,
+			array( 'gt-page-block-editor', 'gt-pb-editor-conversion', 'gt-pb-editor-placement', 'gt-pb-section-starters', 'wp-rich-text' ),
+			filemtime( GT_PB_BUILDER_DIR . $script ),
+			true
+		);
+		wp_enqueue_style( 'gt-pb-editor-workspace', GT_PB_BUILDER_URL . $style, array( 'gt-pb-ui' ), filemtime( GT_PB_BUILDER_DIR . $style ) );
+		wp_set_script_translations( 'gt-pb-editor-workspace', 'page-blocks-builder', GT_PB_BUILDER_DIR . 'languages' );
+		wp_enqueue_script( 'gt-pb-editor-design', GT_PB_BUILDER_URL . $design, array( 'gt-pb-editor-workspace', 'wp-hooks', 'wp-compose' ), filemtime( GT_PB_BUILDER_DIR . $design ), true );
+		wp_set_script_translations( 'gt-pb-editor-design', 'page-blocks-builder', GT_PB_BUILDER_DIR . 'languages' );
+		wp_enqueue_script( 'gt-pb-editor-library', GT_PB_BUILDER_URL . $library, array( 'gt-pb-editor-workspace', 'wp-api-fetch' ), filemtime( GT_PB_BUILDER_DIR . $library ), true );
+		wp_set_script_translations( 'gt-pb-editor-library', 'page-blocks-builder', GT_PB_BUILDER_DIR . 'languages' );
+		$permalink = get_permalink( $post_id );
+		$revisions = wp_get_post_revisions( $post_id, array( 'posts_per_page' => 1 ) );
+		$latest_revision = reset( $revisions );
+		wp_localize_script(
+			'gt-pb-editor-workspace',
+			'gtPbEditorWorkspace',
+			array(
+				'blockNames'  => array( self::BLOCK_NAME, self::LEGACY_BLOCK_NAME ),
+				'codeEditor'  => $editor_settings,
+				'postId'      => $post_id,
+				'nonce'       => $nonce,
+				'permalink'   => $permalink,
+				'templates'   => $this->get_available_page_templates( $post_id ),
+				'themeMeta'   => $this->theme_preview_meta_keys( $post_id ),
+				'libraryEditUrl' => current_user_can( 'manage_options' ) ? admin_url( 'admin.php?page=gt_pb_edit&id=' ) : '',
+				'revisionsUrl'   => $latest_revision ? admin_url( 'revision.php?revision=' . $latest_revision->ID ) : '',
+				'siteEditorUrl'  => wp_is_block_theme() && current_user_can( 'edit_theme_options' ) ? admin_url( 'site-editor.php' ) : '',
+				'design'      => array(
+					'blocks'      => GT_PB_Editor_Design::BLOCKS,
+					'properties'  => GT_PB_Editor_Design::PROPERTIES,
+					'breakpoints' => GT_PB_Editor_Design::BREAKPOINTS,
+					'states'      => GT_PB_Editor_Design::STATES,
+					'canManage'   => current_user_can( 'manage_options' ),
+				),
+				'previewUrl'  => $permalink && $this->can_render_editor_snapshot()
+					? add_query_arg( 'gt_pb_document_preview', '1', $permalink )
+					: '',
+			)
+		);
+	}
+
+	private function enqueue_section_starters(): void {
+		$script = 'assets/js/section-starters.js';
+		$style  = 'assets/css/section-starters.css';
+		wp_enqueue_script( 'gt-pb-section-starters', GT_PB_BUILDER_URL . $script, array( 'wp-i18n' ), filemtime( GT_PB_BUILDER_DIR . $script ), true );
+		wp_enqueue_style( 'gt-pb-section-starters', GT_PB_BUILDER_URL . $style, array( 'gt-pb-ui' ), filemtime( GT_PB_BUILDER_DIR . $style ) );
+		wp_set_script_translations( 'gt-pb-section-starters', 'page-blocks-builder', GT_PB_BUILDER_DIR . 'languages' );
 	}
 
 	/**
@@ -876,54 +972,18 @@ class GT_Page_Blocks_Builder {
 	 */
 	public function render_block( $attributes ) {
 		$attributes   = is_array( $attributes ) ? $attributes : array();
+		if ( ! empty( $attributes['sectionHidden'] ) ) {
+			return '';
+		}
 		$native_content = ! empty( $attributes['nativeContent'] );
 		$native_valid = GT_PB_Native_Content::validate_section( $attributes );
 		if ( is_wp_error( $native_valid ) ) {
 			return '<!-- Page Blocks: converted content was not rendered because validation failed. -->';
 		}
 
-		// Reference mode: the block points at a library row, so render that
-		// row instead of the (empty) inline attributes. Blocks migrated from
-		// the Marketers Delight dropin arrive in this shape.
-		$block_id   = isset( $attributes['blockId'] ) ? (int) $attributes['blockId'] : 0;
-		$block_slug = isset( $attributes['blockSlug'] ) ? (string) $attributes['blockSlug'] : '';
-
-		// blockId 0 with content of its own means the user detached this block
-		// and owns the code now. A blockSlug left behind by the link that
-		// created it must not out-vote that: the front end would keep serving
-		// the library row while the author edits a copy nobody sees.
-		//
-		// This is narrower than it looks. It only changes blocks in exactly the
-		// broken state, and it leaves the slug-over-id precedence below intact,
-		// which is what makes a linked block survive being copied between
-		// sites. A slug-only reference with no content of its own still
-		// resolves through the library, as portability needs.
-		$own_content = isset( $attributes['content'] ) ? (string) $attributes['content'] : '';
-		$is_detached = 0 === $block_id && '' !== trim( $own_content );
-
-		if ( ! $is_detached && ( $block_id > 0 || '' !== $block_slug ) ) {
-			// Prefer the slug. blockId is a site-local auto-increment, so a
-			// linked block copied to another site pointed at whatever row
-			// happened to hold that number - usually nothing, rendering blank.
-			// The id remains the fallback for every block saved before 3.0.
-			$row = '' !== $block_slug ? $this->db->get_by_slug( $block_slug ) : null;
-
-			if ( ! $row && $block_id > 0 ) {
-				$row = $this->db->get( $block_id );
-			}
-
-			if ( ! $row || 'publish' !== $row->status ) {
-				return '';
-			}
-
-			if ( ! empty( $attributes['respectConditions'] ) ) {
-				$theme_builder = function_exists( 'gt_pb_theme_builder' ) ? gt_pb_theme_builder() : null;
-				if ( $theme_builder && ! $theme_builder->matches_conditions( $row ) ) {
-					return '';
-				}
-			}
-
-			return $this->render_library_block( $row );
+		if ( $this->is_library_reference( $attributes ) ) {
+			$row = $this->get_visible_library_reference( $attributes );
+			return $row ? $this->render_library_block( $row ) : '';
 		}
 
 		$content      = isset( $attributes['content'] ) ? (string) $attributes['content'] : '';
@@ -941,9 +1001,9 @@ class GT_Page_Blocks_Builder {
 		// hoisted into <head> by collect_css_for_head() or written by an
 		// earlier placement — rather than on a request-global flag, which would
 		// drop the styles of any block that scan never saw.
-		if ( $css !== '' && 'file' === $css_output ) {
+		if ( $css !== '' && 'file' === $css_output && ! $this->document_preview ) {
 			$output .= gt_pb_section_css::render( $css, get_the_ID(), ! empty( $attributes['cssDefer'] ) );
-		} elseif ( $css !== '' && ( 'inline' === $css_output || ! $is_file_mode ) ) {
+		} elseif ( $css !== '' && ( $this->document_preview || 'inline' === $css_output || ! $is_file_mode ) ) {
 			$css_key = md5( $css );
 			if ( ! isset( $this->inline_css_done[ $css_key ] ) ) {
 				$this->inline_css_done[ $css_key ] = true;
@@ -961,7 +1021,7 @@ class GT_Page_Blocks_Builder {
 			// not be detected. PHP execution therefore needs a second opt-in
 			// (GT_PB_ALLOW_INLINE_PHP / MD_ALLOW_INLINE_PHP) on top of the
 			// site-wide one; otherwise the tags are stripped.
-			if ( $php_exec && gt_pb_inline_php_enabled() ) {
+			if ( $php_exec && gt_pb_inline_php_enabled() && ( ! $this->document_preview || current_user_can( 'manage_options' ) ) ) {
 				// Trusted by the site constant, not by a checksum: inline
 				// content has none to check against.
 				$content = $this->execute_php( $content, '', true, gt_pb_text::php_label( array( 'post', get_the_ID(), $attributes['name'] ?? '' ) ) );
@@ -996,6 +1056,57 @@ class GT_Page_Blocks_Builder {
 		}
 
 		return $output;
+	}
+
+	/** A detached copy may still carry the original library slug. */
+	private function is_library_reference( array $attributes ): bool {
+		$id = (int) ( $attributes['blockId'] ?? 0 );
+		return $id > 0 || (
+			'' !== (string) ( $attributes['blockSlug'] ?? '' ) &&
+			( 0 !== $id || '' === trim( (string) ( $attributes['content'] ?? '' ) ) )
+		);
+	}
+
+	/** Resolve portable slugs first, keeping ID-only legacy placements working. */
+	private function get_visible_library_reference( array $attributes ): ?object {
+		$id   = (int) ( $attributes['blockId'] ?? 0 );
+		$slug = (string) ( $attributes['blockSlug'] ?? '' );
+		$site = get_current_blog_id() . ':';
+		$row  = null;
+
+		if ( '' !== $slug ) {
+			$key = $site . 'slug:' . $slug;
+			if ( ! array_key_exists( $key, $this->library_references ) ) {
+				$this->library_references[ $key ] = $this->db->get_by_slug( $slug );
+			}
+			$row = $this->library_references[ $key ];
+		}
+
+		if ( ! $row && $id > 0 ) {
+			$key = $site . 'id:' . $id;
+			if ( ! array_key_exists( $key, $this->library_references ) ) {
+				$this->library_references[ $key ] = $this->db->get( $id );
+			}
+			$row = $this->library_references[ $key ];
+		}
+
+		if ( ! $row || 'publish' !== $row->status ) {
+			return null;
+		}
+
+		// Render and condition filters receive a fresh row, as with a DB read.
+		$row = clone $row;
+		$theme_builder = ! empty( $attributes['respectConditions'] ) ? gt_pb_theme_builder() : null;
+		if ( $theme_builder && ! $theme_builder->matches_conditions( $row ) ) {
+			return null;
+		}
+
+		return $row;
+	}
+
+	/** Drop cached hits and misses when the library changes. */
+	public function clear_library_references(): void {
+		$this->library_references = array();
 	}
 
 	/**
@@ -1092,31 +1203,8 @@ class GT_Page_Blocks_Builder {
 			);
 		}
 
-		if ( ! isset( $_GET['pb_mode'] ) || 'visual' !== $_GET['pb_mode'] ) {
-			$this->maybe_set_builder_template( $post_id );
-		}
-
 		$builder_template = GT_PB_BUILDER_DIR . 'templates/builder-shell.php';
 		return file_exists( $builder_template ) ? $builder_template : $template;
-	}
-
-	/**
-	 * Auto-set the post template to Page Blocks Builder if not already using a builder template.
-	 *
-	 * @param int $post_id Post ID.
-	 */
-	private function maybe_set_builder_template( $post_id ) {
-		if ( wp_is_block_theme() ) {
-			return;
-		}
-
-		$current = get_page_template_slug( $post_id );
-
-		if ( ! empty( $current ) && $current !== 'default' ) {
-			return;
-		}
-
-		update_post_meta( $post_id, '_wp_page_template', 'page-blocks-builder.php' );
 	}
 
 	/**
@@ -1142,12 +1230,23 @@ class GT_Page_Blocks_Builder {
 		$preview_context = gt_pb_functionalities_compat::with_post( $post_id, static function() {
 			return array( 'bodyClasses' => array_values( get_body_class() ), 'languageAttributes' => get_language_attributes() );
 		} );
-		$preview_layouts = array();
-		foreach ( $this->get_available_page_templates( $post_id ) as $template ) {
+		$available_templates = $this->get_available_page_templates( $post_id );
+		$sections_navigator  = (bool) apply_filters( 'gt_pb_sections_navigator', true, $post_id );
+		$preview_layouts     = array();
+		foreach ( $available_templates as $template ) {
 			$preview_layouts[ $template['slug'] ] = GT_PB_Canvas_Editor::template_layout( $post_id, $template['slug'] );
 		}
 
 		GT_PB_Canvas_Editor::enqueue();
+		$this->enqueue_section_starters();
+		$shell_deps = array( 'code-editor', 'wp-codemirror', 'gt-page-block-preview-dom', 'gt-pb-performance', 'gt-pb-canvas-editor', 'gt-pb-section-starters' );
+		if ( $sections_navigator ) {
+			$navigator_script = 'assets/js/sections-navigator.js';
+			$navigator_style  = 'assets/css/sections-navigator.css';
+			wp_enqueue_script( 'gt-pb-sections-navigator', GT_PB_BUILDER_URL . $navigator_script, array(), filemtime( GT_PB_BUILDER_DIR . $navigator_script ), true );
+			wp_enqueue_style( 'gt-pb-sections-navigator', GT_PB_BUILDER_URL . $navigator_style, array( 'gt-pb-canvas-editor' ), filemtime( GT_PB_BUILDER_DIR . $navigator_style ) );
+			$shell_deps[] = 'gt-pb-sections-navigator';
+		}
 		$css_path = GT_PB_BUILDER_DIR . 'assets/css/builder-shell.css';
 		$js_path  = GT_PB_BUILDER_DIR . 'assets/js/builder-shell.js';
 
@@ -1157,7 +1256,7 @@ class GT_Page_Blocks_Builder {
 				GT_PB_BUILDER_URL . 'assets/css/builder-shell.css',
 				// dashicons: the builder runs on a front-end route, where the
 				// admin's icon font is not loaded for us.
-				array( 'code-editor', 'dashicons' ),
+				array( 'code-editor', 'dashicons', 'gt-pb-ui' ),
 				filemtime( $css_path )
 			);
 		}
@@ -1173,7 +1272,7 @@ class GT_Page_Blocks_Builder {
 			wp_enqueue_script(
 				'gt-page-block-builder-shell',
 				GT_PB_BUILDER_URL . 'assets/js/builder-shell.js',
-				array( 'code-editor', 'wp-codemirror', 'gt-page-block-preview-dom', 'gt-pb-performance', 'gt-pb-canvas-editor' ),
+				$shell_deps,
 				filemtime( $js_path ),
 				true
 			);
@@ -1194,6 +1293,9 @@ class GT_Page_Blocks_Builder {
 				'saveNonce'          => $nonce,
 				// Preview endpoint
 				'previewEndpoint'    => add_query_arg( 'gt_pb_preview', '1', home_url( '/' ) ),
+				'themePreviewUrl'    => $this->can_render_editor_snapshot() && get_permalink( $post_id )
+					? add_query_arg( 'gt_pb_document_preview', '1', get_permalink( $post_id ) )
+					: '',
 				'previewBaseUrl'     => get_permalink( $post_id ),
 				'previewBodyClasses' => $preview_context['bodyClasses'],
 				'previewLanguageAttributes' => $preview_context['languageAttributes'],
@@ -1204,6 +1306,7 @@ class GT_Page_Blocks_Builder {
 				'editPostUrl'        => get_edit_post_link( $post_id, 'raw' ) ?: '',
 				'viewPostUrl'        => get_permalink( $post_id ) ?: '',
 				'initialSections'    => $this->get_builder_sections_from_post( $post_id ),
+				'sectionsNavigator'  => $sections_navigator,
 				'builderMode'        => isset( $_GET['pb_mode'] ) && 'visual' === $_GET['pb_mode'] ? 'visual' : 'code',
 				'canEditNativeBlocks' => current_user_can( 'manage_options' ),
 				'canManageLibrary' => current_user_can( 'manage_options' ),
@@ -1216,9 +1319,10 @@ class GT_Page_Blocks_Builder {
 				'themeFontSizes' => wp_get_global_settings( array( 'typography', 'fontSizes' ) ),
 				'icons'              => GT_PB_Canvas_Editor::icons(),
 				'contentHash'        => hash( 'sha256', (string) get_post_field( 'post_content', $post_id, 'raw' ) ),
+				'metadataHash'       => $this->builder_metadata_hash( $post_id ),
 				'postTemplate'       => $this->get_builder_post_template_slug( $post_id ),
 				'previewLayouts'     => $preview_layouts,
-				'availableTemplates' => $this->get_available_page_templates( $post_id ),
+				'availableTemplates' => $available_templates,
 				// Page settings, edited in the builder's own dialog rather than
 				// sending the user back to the WordPress editor for a slug.
 				'postTitle'          => get_the_title( $post_id ),
@@ -1374,7 +1478,8 @@ class GT_Page_Blocks_Builder {
 			$template = get_post_meta( $post_id, '_wp_page_template', true );
 		}
 
-		$template = is_string( $template ) ? sanitize_file_name( $template ) : '';
+		// Template slugs are theme-relative paths, such as page-templates/with-sidebar.php.
+		$template = is_string( $template ) ? $template : '';
 
 		if ( empty( $template ) || $template === 'default' ) {
 			return 'default-template';
@@ -1548,6 +1653,11 @@ class GT_Page_Blocks_Builder {
 		if ( ! empty( $section['nativeContent'] ) ) {
 			$normalized['nativeContent'] = true;
 		}
+		foreach ( array( 'sectionHidden', 'localCopy' ) as $flag ) {
+			if ( ! empty( $section[ $flag ] ) ) {
+				$normalized[ $flag ] = true;
+			}
+		}
 		return $normalized;
 	}
 
@@ -1639,6 +1749,11 @@ class GT_Page_Blocks_Builder {
 				$attrs             = isset( $block['attrs'] ) && is_array( $block['attrs'] ) ? $block['attrs'] : array();
 				$section           = $this->normalize_builder_section( $attrs );
 				$section['kind']   = 'block';
+				if ( $this->is_library_reference( $section ) ) {
+					$row = $this->get_visible_library_reference( array( 'respectConditions' => false ) + $section );
+					$section['sourceName'] = $row ? sanitize_text_field( $row->title ) : '';
+					$section['sourceId']   = $row ? (int) $row->id : 0;
+				}
 				$sections[]        = $section;
 				continue;
 			}
@@ -1646,12 +1761,15 @@ class GT_Page_Blocks_Builder {
 			$sections[] = array(
 				'kind'       => 'foreign',
 				'blockName'  => $name,
+					'typeLabel'  => $this->builder_block_label( $name ),
+					'authorLabel' => ! empty( $block['attrs']['metadata']['name'] ) ? sanitize_text_field( $block['attrs']['metadata']['name'] ) : '',
 				'label'      => ! empty( $block['attrs']['metadata']['name'] ) ? sanitize_text_field( $block['attrs']['metadata']['name'] ) : $this->builder_block_label( $name ),
 				// Kept verbatim so saving re-emits exactly what was parsed,
 				// including any inner blocks and their attributes.
 				'serialized' => serialize_block( $block ),
 				'rendered'   => (string) render_block( $block ),
 				'hasPageBlocks' => (bool) self::find_page_blocks( array( $block ) ),
+				'sectionHidden' => GT_PB_Canvas_Editor::is_hidden_native_section( $block ),
 			);
 		}
 
@@ -1680,22 +1798,29 @@ class GT_Page_Blocks_Builder {
 	 * Recursively find all page-block blocks, including those inside containers.
 	 *
 	 * @param array $blocks Parsed blocks.
+	 * @param bool  $include_hidden Whether to include sections hidden on the page.
 	 * @return array Flat list of page-block blocks.
 	 */
-	public static function find_page_blocks( array $blocks ) {
+	public static function find_page_blocks( array $blocks, bool $include_hidden = true ) {
 		$found = array();
 
 		foreach ( $blocks as $block ) {
+			if ( ! $include_hidden && GT_PB_Canvas_Editor::is_hidden_native_section( $block ) ) {
+				continue;
+			}
 			if ( self::is_page_block_name( (string) ( $block['blockName'] ?? '' ) ) ) {
-				$found[] = $block;
 				$attrs = (array) ( $block['attrs'] ?? array() );
+				if ( ! $include_hidden && ! empty( $attrs['sectionHidden'] ) ) {
+					continue;
+				}
+				$found[] = $block;
 				if ( ! empty( $attrs['nativeContent'] ) && true === GT_PB_Native_Content::validate_section( $attrs ) ) {
-					$found = array_merge( $found, self::find_page_blocks( parse_blocks( (string) $attrs['content'] ) ) );
+					$found = array_merge( $found, self::find_page_blocks( parse_blocks( (string) $attrs['content'] ), $include_hidden ) );
 				}
 			}
 
 			if ( ! empty( $block['innerBlocks'] ) && is_array( $block['innerBlocks'] ) ) {
-				$found = array_merge( $found, self::find_page_blocks( $block['innerBlocks'] ) );
+				$found = array_merge( $found, self::find_page_blocks( $block['innerBlocks'], $include_hidden ) );
 			}
 		}
 
@@ -1723,7 +1848,7 @@ class GT_Page_Blocks_Builder {
 
 		foreach ( (array) $sections as $section ) {
 			$section = is_array( $section ) ? $section : array();
-			if ( ! empty( $section['collapsed'] ) ) {
+			if ( ! empty( $section['collapsed'] ) || ! empty( $section['sectionHidden'] ) ) {
 				continue;
 			}
 			$native_valid = GT_PB_Native_Content::validate_section( $section );
@@ -1762,10 +1887,9 @@ class GT_Page_Blocks_Builder {
 			// path render_block() takes, so the row's PHP checksum gate still
 			// applies. That call queues footer JS instead of returning it, so
 			// pull this row's entry back out for the preview document.
-			$linked_id = isset( $section['blockId'] ) ? (int) $section['blockId'] : 0;
-			if ( $linked_id > 0 ) {
-				$row = $this->db->get( $linked_id );
-				if ( ! $row || 'publish' !== $row->status ) {
+			if ( $this->is_library_reference( $section ) ) {
+				$row = $this->get_visible_library_reference( $section );
+				if ( ! $row ) {
 					continue;
 				}
 
@@ -1955,6 +2079,9 @@ class GT_Page_Blocks_Builder {
 
 		$raw_sections  = isset( $_POST['sections'] ) ? wp_unslash( $_POST['sections'] ) : '';
 		$page_template = isset( $_POST['page_template'] ) ? sanitize_text_field( wp_unslash( $_POST['page_template'] ) ) : '';
+		if ( 'default' === $page_template ) {
+			$page_template = 'default-template';
+		}
 		$post_title    = isset( $_POST['post_title'] ) ? sanitize_text_field( wp_unslash( $_POST['post_title'] ) ) : null;
 		$post_slug     = isset( $_POST['post_slug'] ) ? sanitize_title( wp_unslash( $_POST['post_slug'] ) ) : null;
 		// How many blocks the builder cannot rebuild the author deleted on
@@ -1970,8 +2097,15 @@ class GT_Page_Blocks_Builder {
 		if ( ! $post ) {
 			wp_send_json_error( array( 'message' => __( 'Post no longer exists.', 'page-blocks-builder' ) ), 404 );
 		}
+		$templates = wp_get_theme()->get_page_templates( $post );
+		if ( '' !== $page_template && 'default-template' !== $page_template &&
+			$page_template !== get_page_template_slug( $post ) && ! isset( $templates[ $page_template ] ) ) {
+			wp_send_json_error( array( 'message' => __( 'This template is unavailable for the current theme.', 'page-blocks-builder' ) ), 400 );
+		}
 		$base_hash = isset( $_POST['content_hash'] ) ? sanitize_text_field( wp_unslash( $_POST['content_hash'] ) ) : '';
-		if ( ! hash_equals( hash( 'sha256', (string) $post->post_content ), $base_hash ) ) {
+		$metadata_hash = isset( $_POST['metadata_hash'] ) && is_string( $_POST['metadata_hash'] ) ? wp_unslash( $_POST['metadata_hash'] ) : '';
+		if ( ! hash_equals( hash( 'sha256', (string) $post->post_content ), $base_hash ) ||
+			( '' !== $metadata_hash && ! hash_equals( $this->builder_metadata_hash( $post_id ), $metadata_hash ) ) ) {
 			wp_send_json_error( array( 'message' => __( 'This page changed in another editor. Copy any unsaved work, then reload before saving.', 'page-blocks-builder' ) ), 409 );
 		}
 
@@ -2112,10 +2246,8 @@ class GT_Page_Blocks_Builder {
 			if ( $page_template === 'default-template' ) {
 				delete_post_meta( $post_id, '_wp_page_template' );
 			} else {
-				update_post_meta( $post_id, '_wp_page_template', sanitize_file_name( $page_template ) );
+				update_post_meta( $post_id, '_wp_page_template', $page_template );
 			}
-		} else {
-			$this->maybe_set_builder_template( $post_id );
 		}
 
 		// WordPress sanitises and de-duplicates a slug on save, so the client
@@ -2130,8 +2262,19 @@ class GT_Page_Blocks_Builder {
 				'postSlug'    => get_post_field( 'post_name', $post_id ),
 				'viewPostUrl' => get_permalink( $post_id ) ?: '',
 				'contentHash' => hash( 'sha256', (string) get_post_field( 'post_content', $post_id, 'raw' ) ),
+				'metadataHash' => $this->builder_metadata_hash( $post_id ),
 			)
 		);
+	}
+
+	private function builder_metadata_hash( $post_id ): string {
+		$post = get_post( $post_id );
+		if ( ! $post ) {
+			return '';
+		}
+		return hash( 'sha256', (string) wp_json_encode( array(
+			$post->post_title, $post->post_name, $post->post_status, get_page_template_slug( $post ),
+		) ) );
 	}
 
 	/**
@@ -2148,6 +2291,129 @@ class GT_Page_Blocks_Builder {
 		// Same authentication, nonce, post-type and PHP capability checks as
 		// AJAX, in a frontend request where content plugins register their hooks.
 		$this->ajax_builder_preview();
+	}
+
+	private function can_render_editor_snapshot() {
+		return current_user_can( 'unfiltered_html' );
+	}
+
+	/** Theme controls whose pending values can affect the shape of the document. */
+	private function theme_preview_meta_keys( int $post_id ): array {
+		$keys = array(
+			'astra'           => array( 'site-sidebar-layout', 'site-content-layout', 'ast-site-content-layout', 'site-content-style', 'site-sidebar-style', 'site-post-title', 'ast-global-header-display', 'ast-main-header-display', 'footer-sml-layout', 'theme-transparent-header-meta' ),
+			'generatepress'   => array( '_generate-sidebar-layout-meta', '_generate_sidebar_layout', '_generate-disable-headline', '_generate-full-width-content' ),
+			'stackless-theme' => array( '_stackless_single_layout', '_stackless_single_header', '_stackless_hide_header', '_stackless_hide_footer', '_stackless_hide_title', '_stackless_transparent_header', '_stackless_top_header' ),
+		);
+		$allowed = (array) apply_filters( 'gt_page_blocks_builder_theme_preview_meta_keys', $keys[ get_template() ] ?? array(), $post_id );
+		$registered = array_replace( get_registered_meta_keys( 'post' ), get_registered_meta_keys( 'post', (string) get_post_type( $post_id ) ) );
+		return array_values( array_filter( $allowed, static function( $key ) use ( $registered, $post_id ) {
+			return is_string( $key ) && ! empty( $registered[ $key ]['show_in_rest'] ) && ! empty( $registered[ $key ]['single'] ) &&
+				in_array( $registered[ $key ]['type'], array( 'string', 'boolean', 'integer' ), true ) &&
+				current_user_can( 'edit_post_meta', $post_id, $key );
+		} ) );
+	}
+
+	private function get_document_preview_id() {
+		$post_id = isset( $_POST['post_id'] ) ? absint( $_POST['post_id'] ) : 0;
+		$nonce   = isset( $_POST['pb_nonce'] ) && is_string( $_POST['pb_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['pb_nonce'] ) ) : '';
+		return $this->can_render_editor_snapshot() && $this->can_access_preview( $post_id, $nonce ) ? $post_id : 0;
+	}
+
+	/** WordPress excludes auto-drafts from normal singular requests. */
+	public function include_editor_auto_draft_in_preview( WP_Query $query ) {
+		if ( ! $query->is_main_query() || '1' !== ( $_GET['gt_pb_document_preview'] ?? '' ) || 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) {
+			return;
+		}
+		$post_id = $this->get_document_preview_id();
+		if ( $post_id && $post_id === (int) ( $query->get( 'page_id' ) ?: $query->get( 'p' ) ) && 'auto-draft' === get_post_status( $post_id ) ) {
+			$query->set( 'post_status', 'auto-draft' );
+			$query->set( 'cache_results', false );
+		}
+	}
+
+	/** Render the editor snapshot through the selected frontend template. */
+	public function frontend_document_preview() {
+		if ( '1' !== ( $_GET['gt_pb_document_preview'] ?? '' ) ) {
+			return;
+		}
+		nocache_headers();
+		header( 'X-Robots-Tag: noindex, nofollow' );
+		if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) {
+			wp_send_json_error( array( 'message' => __( 'A POST request is required.', 'page-blocks-builder' ) ), 405 );
+		}
+
+		$post_id = $this->get_document_preview_id();
+		if ( ! $post_id || ! is_singular() || $post_id !== get_queried_object_id() ) {
+			wp_send_json_error( array( 'message' => __( 'You do not have permission to render this editor snapshot.', 'page-blocks-builder' ) ), 403 );
+		}
+
+		$content  = isset( $_POST['content'] ) && is_string( $_POST['content'] ) ? wp_unslash( $_POST['content'] ) : null;
+		$legacy   = isset( $_POST['sections'] ) && is_string( $_POST['sections'] ) ? wp_unslash( $_POST['sections'] ) : null;
+		$template = isset( $_POST['template'] ) && is_string( $_POST['template'] ) ? wp_unslash( $_POST['template'] ) : null;
+		$title    = isset( $_POST['title'] ) && is_string( $_POST['title'] ) ? wp_unslash( $_POST['title'] ) : '';
+		if ( 'default-template' === $template ) {
+			$template = '';
+		}
+		if ( ( null === $content && null === $legacy ) || null === $template || strlen( $legacy ?? $content ?? '' ) + strlen( $title ) > 2 * MB_IN_BYTES ) {
+			wp_send_json_error( array( 'message' => __( 'The preview requires a document smaller than 2 MB and a page template.', 'page-blocks-builder' ) ), 400 );
+		}
+
+		$post      = get_queried_object();
+		$templates = wp_get_theme()->get_page_templates( $post );
+		if ( ! in_array( $template, array( '', 'default', get_page_template_slug( $post ) ), true ) && ! isset( $templates[ $template ] ) ) {
+			wp_send_json_error( array( 'message' => __( 'This template is unavailable for the current theme.', 'page-blocks-builder' ) ), 400 );
+		}
+
+		// Only the current request sees this content and template.
+		if ( null !== $legacy ) {
+			$sections = $this->read_preview_sections( $legacy, $post_id );
+			foreach ( $sections as $section ) {
+				if ( ! preg_match( '/^pb-[a-z0-9]+$/D', $section['uid'] ) ) {
+					wp_send_json_error( array( 'message' => __( 'Invalid preview section identifier.', 'page-blocks-builder' ) ), 400 );
+				}
+			}
+			$content = GT_PB_Canvas_Editor::builder_document( $sections );
+			add_filter( 'render_block', array( 'GT_PB_Canvas_Editor', 'builder_native_marker' ), 100, 2 );
+		} else {
+			$ids_json = isset( $_POST['section_ids'] ) && is_string( $_POST['section_ids'] ) ? wp_unslash( $_POST['section_ids'] ) : '';
+			$ids      = strlen( $ids_json ) <= 42000 ? json_decode( $ids_json, true ) : null;
+			$native_json = isset( $_POST['native_ids'] ) && is_string( $_POST['native_ids'] ) ? wp_unslash( $_POST['native_ids'] ) : '';
+			$native_ids  = strlen( $native_json ) <= 84000 ? json_decode( $native_json, true ) : null;
+			if ( is_array( $ids ) && ( $ids || is_array( $native_ids ) && $native_ids ) ) {
+				$content = GT_PB_Canvas_Editor::mark_document_sections( (string) $content, $ids, is_array( $native_ids ) ? $native_ids : array() );
+				add_filter( 'render_block', array( 'GT_PB_Canvas_Editor', 'document_section_markers' ), 100, 2 );
+			}
+		}
+		$preview                = clone $post;
+		$preview->post_content  = (string) $content;
+		$preview->post_title    = $title;
+		$query                  = $GLOBALS['wp_query'];
+		$query->queried_object  = $preview;
+		$query->post            = $preview;
+		$query->posts[0]        = $preview;
+		$GLOBALS['post']        = $preview;
+		$this->document_page_blocks = null;
+		$this->document_preview = true;
+
+		$metadata = array( '_wp_page_template' => $template );
+		$meta_json = isset( $_POST['theme_meta'] ) && is_string( $_POST['theme_meta'] ) ? wp_unslash( $_POST['theme_meta'] ) : '';
+		$theme_meta = strlen( $meta_json ) <= 8192 ? json_decode( $meta_json, true ) : null;
+		if ( is_array( $theme_meta ) ) {
+			foreach ( $this->theme_preview_meta_keys( $post_id ) as $key ) {
+				$value = $theme_meta[ $key ] ?? null;
+				if ( is_scalar( $value ) && strlen( (string) $value ) <= 100 ) {
+					$metadata[ $key ] = sanitize_meta( $key, is_string( $value ) ? sanitize_text_field( $value ) : $value, 'post', $post->post_type );
+				}
+			}
+		}
+		add_filter( 'get_post_metadata', static function( $value, $id, $key ) use ( $post_id, $metadata ) {
+			return $post_id === (int) $id && array_key_exists( $key, $metadata ) ? array( $metadata[ $key ] ) : $value;
+		}, 10, 3 );
+		add_filter( 'show_admin_bar', '__return_false' );
+		remove_action( 'template_redirect', 'redirect_canonical' );
+		remove_action( 'wp_head', array( 'gt_pb_section_css', 'print_head' ), 99 );
+		header( 'X-GT-PBB-Document: 1' );
+		header( "Content-Security-Policy: sandbox allow-scripts; frame-ancestors 'self'" );
 	}
 
 	/** Diagnostics never execute authored code or change the saved post. */
@@ -2170,7 +2436,7 @@ class GT_Page_Blocks_Builder {
 
 	private function enqueue_performance_assets() {
 		wp_enqueue_script( 'gt-pb-performance', GT_PB_BUILDER_URL . 'assets/js/performance.js', array( 'wp-i18n' ), filemtime( GT_PB_BUILDER_DIR . 'assets/js/performance.js' ), true );
-		wp_enqueue_style( 'gt-pb-performance', GT_PB_BUILDER_URL . 'assets/css/performance.css', array(), filemtime( GT_PB_BUILDER_DIR . 'assets/css/performance.css' ) );
+		wp_enqueue_style( 'gt-pb-performance', GT_PB_BUILDER_URL . 'assets/css/performance.css', array( 'gt-pb-ui' ), filemtime( GT_PB_BUILDER_DIR . 'assets/css/performance.css' ) );
 	}
 
 	public function ajax_builder_preview() {
@@ -2185,8 +2451,18 @@ class GT_Page_Blocks_Builder {
 			wp_send_json_error( array( 'message' => __( 'You do not have permission to preview Page Blocks.', 'page-blocks-builder' ) ), 403 );
 		}
 
-		$raw_sections = isset( $_POST['sections'] ) ? wp_unslash( $_POST['sections'] ) : '';
-		$decoded      = json_decode( (string) $raw_sections, true );
+		$raw_sections = isset( $_POST['sections'] ) && is_string( $_POST['sections'] ) ? wp_unslash( $_POST['sections'] ) : '';
+		$sections     = $this->read_preview_sections( $raw_sections, $post_id );
+
+		wp_send_json_success(
+			gt_pb_functionalities_compat::with_post( $post_id, function() use ( $sections, $post_id ) {
+				return $this->build_preview_payload( $sections, current_user_can( 'manage_options' ), $post_id );
+			} )
+		);
+	}
+
+	private function read_preview_sections( string $raw, int $post_id ): array {
+		$decoded = json_decode( $raw, true );
 		if ( ! is_array( $decoded ) ) {
 			wp_send_json_error( array( 'message' => __( 'Invalid preview payload.', 'page-blocks-builder' ) ), 400 );
 		}
@@ -2219,11 +2495,7 @@ class GT_Page_Blocks_Builder {
 			$sections[] = $normalized;
 		}
 
-		wp_send_json_success(
-			gt_pb_functionalities_compat::with_post( $post_id, function() use ( $sections, $post_id ) {
-				return $this->build_preview_payload( $sections, current_user_can( 'manage_options' ), $post_id );
-			} )
-		);
+		return $sections;
 	}
 
 	/**
@@ -3158,14 +3430,14 @@ class GT_Page_Blocks_Builder {
 	 * Enqueue admin assets on Page Blocks admin pages.
 	 */
 	public function enqueue_admin_assets( $hook ) {
-		// The settings screen had no stylesheet of its own, which is how it
-		// ended up carrying its layout in style attributes.
-		if ( strpos( $hook, 'gt_pb_settings' ) !== false ) {
+		if ( strpos( $hook, 'gt_pb_settings' ) !== false ||
+			strpos( $hook, GT_PB_License_Manager::PAGE_SLUG ) !== false ||
+			strpos( $hook, 'gt_pb_ai_agents' ) !== false ) {
 			wp_enqueue_style(
 				'gt-pb-settings',
 				GT_PB_BUILDER_URL . 'assets/css/settings.css',
-				array(),
-				GT_PB_BUILDER_VERSION
+				array( 'gt-pb-ui' ),
+				filemtime( GT_PB_BUILDER_DIR . 'assets/css/settings.css' )
 			);
 			return;
 		}
@@ -3180,8 +3452,8 @@ class GT_Page_Blocks_Builder {
 			wp_enqueue_style(
 				'gt-pb-library',
 				GT_PB_BUILDER_URL . 'assets/css/library.css',
-				array(),
-				GT_PB_BUILDER_VERSION
+				array( 'gt-pb-ui' ),
+				filemtime( GT_PB_BUILDER_DIR . 'assets/css/library.css' )
 			);
 			wp_enqueue_script(
 				'gt-pb-library',
@@ -3277,15 +3549,15 @@ class GT_Page_Blocks_Builder {
 		wp_enqueue_style(
 			'gt-pb-admin-edit',
 			GT_PB_BUILDER_URL . 'assets/css/admin-edit.css',
-			array(),
-			GT_PB_BUILDER_VERSION
+			array( 'gt-pb-ui' ),
+			filemtime( GT_PB_BUILDER_DIR . 'assets/css/admin-edit.css' )
 		);
 
 		wp_enqueue_script(
 			'gt-pb-admin-edit',
 			GT_PB_BUILDER_URL . 'assets/js/admin-edit.js',
 			array(),
-			GT_PB_BUILDER_VERSION,
+			filemtime( GT_PB_BUILDER_DIR . 'assets/js/admin-edit.js' ),
 			true
 		);
 
@@ -3740,6 +4012,11 @@ class GT_Page_Blocks_Builder {
 	 */
 	private function get_theme_style_files() {
 		$dirs  = array_unique( array( get_stylesheet_directory(), get_template_directory() ) );
+		$key   = implode( "\0", $dirs );
+		if ( isset( $this->theme_style_files[ $key ] ) ) {
+			return $this->theme_style_files[ $key ];
+		}
+
 		$files = array();
 
 		foreach ( $dirs as $dir ) {
@@ -3765,7 +4042,8 @@ class GT_Page_Blocks_Builder {
 			}
 		}
 
-		return array_values( array_unique( $files ) );
+		$this->theme_style_files[ $key ] = array_values( array_unique( $files ) );
+		return $this->theme_style_files[ $key ];
 	}
 
 	/**
@@ -3816,13 +4094,13 @@ class GT_Page_Blocks_Builder {
 	}
 
 	/**
-	 * Get parsed blocks for the current singular request, cached.
+	 * Discover Page Blocks once for both document asset collectors.
 	 *
 	 * @return array|null
 	 */
-	private function get_parsed_blocks() {
-		if ( $this->parsed_blocks !== null ) {
-			return $this->parsed_blocks;
+	private function get_document_page_blocks() {
+		if ( $this->document_page_blocks !== null ) {
+			return $this->document_page_blocks;
 		}
 
 		if ( ! is_singular() ) {
@@ -3835,50 +4113,46 @@ class GT_Page_Blocks_Builder {
 			return null;
 		}
 
-		$this->parsed_blocks = parse_blocks( $post->post_content );
-		return $this->parsed_blocks;
+		$content = $post->post_content;
+		// A custom parser can return Page Blocks from other source markup.
+		if ( ! has_filter( 'block_parser_class' ) && ! str_contains( $content, self::BLOCK_NAME ) && ! str_contains( $content, self::LEGACY_BLOCK_NAME ) ) {
+			$this->document_page_blocks = array();
+		} else {
+			$this->document_page_blocks = self::find_page_blocks( parse_blocks( $content ), false );
+		}
+		return $this->document_page_blocks;
 	}
 
 	/**
 	 * Parse post content early and output all Page Block CSS in <head>.
 	 */
 	public function collect_css_for_head() {
-		$blocks = $this->get_parsed_blocks();
-		if ( $blocks === null ) {
+		$blocks = $this->get_document_page_blocks();
+		if ( empty( $blocks ) ) {
 			return;
 		}
 
 		$inline_parts = array();
 		$file_parts   = array();
 
-		foreach ( self::find_page_blocks( $blocks ) as $block ) {
-			$css      = $block['attrs']['css'] ?? '';
-			$output   = $block['attrs']['output'] ?? 'inline';
-			$css_output = $block['attrs']['cssOutput'] ?? '';
-			if ( 'file' === $css_output && empty( $block['attrs']['blockId'] ) && empty( $block['attrs']['blockSlug'] ) ) {
-				continue; // The section owns a separate stylesheet and inline fallback.
-			}
-			if ( 'inline' === $css_output ) {
-				$output = 'inline';
-			}
-			$block_id = isset( $block['attrs']['blockId'] ) ? (int) $block['attrs']['blockId'] : 0;
-
-			// Reference blocks carry no inline CSS — pull it from the library
-			// row so a referenced block's styles reach <head> like any other,
-			// and only once however many times the block appears.
-			if ( $block_id > 0 ) {
-				if ( ! empty( $this->library_css_done[ $block_id ] ) ) {
+		foreach ( $blocks as $block ) {
+			$attrs = $block['attrs'] ?? array();
+			if ( $this->is_library_reference( $attrs ) ) {
+				$row = $this->get_visible_library_reference( $attrs );
+				if ( ! $row || empty( $row->css ) || isset( $this->library_css_done[ (int) $row->id ] ) ) {
 					continue;
 				}
 
-				$row = $this->db->get( $block_id );
-				if ( ! $row || 'publish' !== $row->status || empty( $row->css ) ) {
-					continue;
-				}
-
-				$this->library_css_done[ $block_id ] = true;
+				$this->library_css_done[ (int) $row->id ] = true;
 				$css    = (string) $row->css;
 				$output = (string) ( $row->output ?: 'inline' );
+			} else {
+				$css_output = $attrs['cssOutput'] ?? '';
+				if ( ! $this->document_preview && 'file' === $css_output ) {
+					continue; // The section owns a separate stylesheet and inline fallback.
+				}
+				$css    = $attrs['css'] ?? '';
+				$output = 'inline' === $css_output ? 'inline' : ( $attrs['output'] ?? 'inline' );
 			}
 
 			if ( ! $css ) {
@@ -3908,18 +4182,19 @@ class GT_Page_Blocks_Builder {
 		$post_id = $post->ID;
 
 		if ( ! empty( $file_parts ) ) {
-			{
+			if ( $this->document_preview ) {
+				$inline_parts = array_merge( $file_parts, $inline_parts );
+			} else {
 				// Unconditional: generate_file() returns early when the hashed
 				// name already exists, so this is a content comparison rather
 				// than the old "the file exists, therefore it is current" -
 				// which is why an edited block served stale CSS indefinitely.
 				$this->generate_file( $post_id, 'gb-', 'css', $file_parts );
-			}
 
-			$that = $this;
-			add_action( 'wp_head', function() use ( $that, $post_id ) {
-				$that->enqueue_asset_file( $post_id, 'gb-', 'css' );
-			}, 99 );
+				add_action( 'wp_head', function() use ( $post_id ) {
+					$this->enqueue_asset_file( $post_id, 'gb-', 'css' );
+				}, 99 );
+			}
 		}
 
 		if ( ! empty( $inline_parts ) ) {
@@ -3935,14 +4210,14 @@ class GT_Page_Blocks_Builder {
 	 * Parse post content early and collect all Page Block JS for external file output.
 	 */
 	public function collect_js_for_file() {
-		$blocks = $this->get_parsed_blocks();
-		if ( $blocks === null ) {
+		$blocks = $this->get_document_page_blocks();
+		if ( empty( $blocks ) ) {
 			return;
 		}
 
 		$js_parts = array();
 
-		foreach ( self::find_page_blocks( $blocks ) as $block ) {
+		foreach ( $blocks as $block ) {
 			$output = $block['attrs']['output'] ?? 'inline';
 			if ( $output !== 'file' ) {
 				continue;
@@ -3955,6 +4230,13 @@ class GT_Page_Blocks_Builder {
 		}
 
 		if ( empty( $js_parts ) ) {
+			return;
+		}
+
+		if ( $this->document_preview ) {
+			add_action( 'wp_footer', static function() use ( $js_parts ) {
+				wp_print_inline_script_tag( self::minify_js( implode( ";\n", $js_parts ) ) );
+			}, 99 );
 			return;
 		}
 
@@ -4187,7 +4469,7 @@ class GT_Page_Blocks_Builder {
 		$css_parts = array();
 		$js_parts  = array();
 
-		foreach ( self::find_page_blocks( $blocks ) as $block ) {
+		foreach ( self::find_page_blocks( $blocks, false ) as $block ) {
 			$output = $block['attrs']['output'] ?? 'inline';
 			if ( $output !== 'file' ) {
 				continue;

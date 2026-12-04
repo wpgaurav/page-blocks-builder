@@ -212,8 +212,8 @@ html.dark body.md-page-blocks-builder-shell {
 	min-height: 48px;
 	background: var(--pb-surface);
 	border-bottom: 1px solid var(--pb-border);
-	padding: 6px 12px;
-	gap: 10px;
+	padding: var(--gt-pb-space-2) var(--gt-pb-space-4);
+	gap: var(--gt-pb-space-3);
 	position: relative;
 	z-index: 30;
 }
@@ -222,7 +222,7 @@ html.dark body.md-page-blocks-builder-shell {
 .md-pb-topbar-right {
 	display: inline-flex;
 	align-items: center;
-	gap: 8px;
+	gap: var(--gt-pb-space-1);
 	min-width: 0;
 }
 
@@ -251,13 +251,13 @@ html.dark body.md-page-blocks-builder-shell {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	gap: 6px;
-	height: 30px;
+	gap: var(--gt-pb-space-1);
+	min-height: var(--gt-pb-control);
 	border: 1px solid var(--pb-border);
 	border-radius: var(--pb-radius);
 	background: transparent;
 	color: var(--pb-muted);
-	padding: 0 10px;
+	padding: 0 var(--gt-pb-space-2);
 	font-size: 12px;
 	font-weight: 600;
 	cursor: pointer;
@@ -281,7 +281,7 @@ html.dark body.md-page-blocks-builder-shell {
 	display: flex;
 	align-items: center;
 	justify-self: center;
-	gap: 6px;
+	gap: var(--gt-pb-space-2);
 	position: relative;
 	z-index: 100;
 }
@@ -296,7 +296,6 @@ html.dark body.md-page-blocks-builder-shell {
 	border-color: var(--pb-accent);
 	color: var(--pb-bg);
 	font-weight: 700;
-	box-shadow: 0 0 0 3px var(--pb-accent-line);
 }
 
 .md-pb-button-preview {
@@ -337,8 +336,9 @@ html.dark body.md-page-blocks-builder-shell {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	height: 30px;
-	padding: 0 10px;
+	min-height: 44px;
+	flex: none;
+	padding: var(--gt-pb-space-1) var(--gt-pb-space-3);
 	border-bottom: 1px solid var(--pb-border);
 	font-size: 11px;
 	text-transform: uppercase;
@@ -352,9 +352,20 @@ html.dark body.md-page-blocks-builder-shell {
 	gap: 6px;
 }
 
+.md-pb-canvas-toolbar select[data-role="preview-layout"] {
+	max-width: 155px;
+	min-height: var(--gt-pb-control);
+	padding: 0 var(--gt-pb-space-6) 0 var(--gt-pb-space-2);
+	border: 1px solid #dcdcde;
+	border-radius: 3px;
+	background: #fff;
+	color: #1d2327;
+	font: inherit;
+}
+
 .md-pb-viewport-btn {
-	height: 22px;
-	padding: 0 8px;
+	min-height: var(--gt-pb-control);
+	padding: 0 var(--gt-pb-space-2);
 	border: 1px solid var(--pb-border);
 	border-radius: var(--pb-radius);
 	background: var(--pb-surface2);
@@ -390,9 +401,10 @@ html.dark body.md-page-blocks-builder-shell {
 	transition: width 0.2s ease;
 }
 
-/* When a breakpoint width is set via JS, show a subtle border */
+/* Keep the outline outside the frame's CSS viewport measurement. */
 .md-pb-preview-frame[style*="width:"] {
-	border: 1px solid var(--pb-border);
+	outline: 1px solid var(--pb-border);
+	outline-offset: -1px;
 	border-radius: var(--pb-radius);
 	margin-block: 8px;
 }
@@ -410,8 +422,9 @@ html.dark body.md-page-blocks-builder-shell {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	height: 30px;
-	padding: 0 8px;
+	min-height: 44px;
+	flex: none;
+	padding: 0 var(--gt-pb-space-3);
 	border-bottom: 1px solid var(--pb-border);
 	font-size: 11px;
 	font-weight: 700;
@@ -434,7 +447,7 @@ html.dark body.md-page-blocks-builder-shell {
 .md-pb-index-list {
 	list-style: none;
 	margin: 0;
-	padding: 8px;
+	padding: var(--gt-pb-space-2);
 	flex: 1 1 auto;
 	/* A floor at every width, not just when stacked: on a short screen the
 	   template bar, header, Add Section and meta block together crushed the
@@ -447,13 +460,13 @@ html.dark body.md-page-blocks-builder-shell {
 	display: grid;
 	grid-template-columns: 14px minmax(0, 1fr) auto;
 	align-items: center;
-	gap: 8px;
-	padding: 7px;
+	gap: var(--gt-pb-space-1);
+	padding: var(--gt-pb-space-1) var(--gt-pb-space-2);
 	border: 1px solid transparent;
 	border-radius: var(--pb-radius);
 	background: transparent;
 	transition: all 0.15s ease;
-	margin-bottom: 6px;
+	margin-bottom: var(--gt-pb-space-1);
 }
 
 .md-pb-index-item:hover {
@@ -564,22 +577,17 @@ html.dark body.md-page-blocks-builder-shell {
 	pointer-events: auto;
 }
 
-.md-pb-btn-icon {
-	flex: 0 0 auto;
-	display: block;
-}
-
 .md-pb-icon-btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	min-width: 22px;
-	height: 22px;
+	min-width: 28px;
+	min-height: 28px;
 	border: 1px solid var(--pb-border);
 	border-radius: var(--pb-radius);
 	background: var(--pb-surface2);
 	color: var(--pb-muted);
-	padding: 0 5px;
+	padding: 0 var(--gt-pb-space-1);
 	cursor: pointer;
 	font-size: 12px;
 	line-height: 1;
@@ -593,10 +601,13 @@ html.dark body.md-page-blocks-builder-shell {
 }
 
 .md-pb-add-section-btn {
-	display: block;
-	width: calc(100% - 16px);
-	margin: 0 8px 8px;
-	height: 34px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--gt-pb-space-1);
+	width: calc(100% - 2 * var(--gt-pb-space-3));
+	margin: 0 var(--gt-pb-space-3) var(--gt-pb-space-3);
+	min-height: var(--gt-pb-control-large);
 	border: 1px dashed var(--pb-accent);
 	border-radius: var(--pb-radius);
 	background: var(--pb-accent-dim);
@@ -761,8 +772,8 @@ html.dark body.md-page-blocks-builder-shell {
 	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
-	gap: 10px;
-	padding: 4px 10px;
+	gap: var(--gt-pb-space-2);
+	padding: var(--gt-pb-space-2) var(--gt-pb-space-3);
 	border-bottom: 1px solid var(--pb-border);
 }
 
@@ -1079,8 +1090,9 @@ html.dark body.md-page-blocks-builder-shell {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	height: 30px;
-	padding: 0 10px;
+	min-height: 44px;
+	flex: none;
+	padding: 0 var(--gt-pb-space-3);
 	border-bottom: 1px solid var(--pb-border);
 }
 
@@ -1100,8 +1112,8 @@ html.dark body.md-page-blocks-builder-shell {
 .md-pb-ai-model-row {
 	display: flex;
 	align-items: center;
-	gap: 6px;
-	padding: 6px 10px;
+	gap: var(--gt-pb-space-2);
+	padding: var(--gt-pb-space-2) var(--gt-pb-space-3);
 	border-bottom: 1px solid var(--pb-border);
 }
 
@@ -1131,7 +1143,7 @@ html.dark body.md-page-blocks-builder-shell {
 .md-pb-ai-messages {
 	flex: 1;
 	overflow-y: auto;
-	padding: 10px;
+	padding: var(--gt-pb-space-3);
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -1731,8 +1743,8 @@ html.dark body.md-page-blocks-builder-shell {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 12px;
-	padding: 12px 16px;
+	gap: var(--gt-pb-space-3);
+	padding: var(--gt-pb-space-3) var(--gt-pb-space-5);
 	border-bottom: 1px solid var(--pb-border);
 }
 
@@ -1746,18 +1758,19 @@ html.dark body.md-page-blocks-builder-shell {
 .md-pb-modal-body {
 	flex: 1 1 auto;
 	overflow-y: auto;
-	padding: 16px;
+	padding: var(--gt-pb-space-5);
 	display: flex;
 	flex-direction: column;
-	gap: 16px;
+	gap: var(--gt-pb-space-4);
 }
 
 .md-pb-modal-footer {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	gap: 12px;
-	padding: 12px 16px;
+	gap: var(--gt-pb-space-2);
+	padding: var(--gt-pb-space-3) var(--gt-pb-space-5);
+	flex-wrap: wrap;
 	border-top: 1px solid var(--pb-border);
 	background: var(--pb-surface2);
 }
@@ -1771,7 +1784,7 @@ html.dark body.md-page-blocks-builder-shell {
 .md-pb-field {
 	display: flex;
 	flex-direction: column;
-	gap: 6px;
+	gap: var(--gt-pb-space-1);
 }
 
 .md-pb-field-label {
@@ -1782,8 +1795,8 @@ html.dark body.md-page-blocks-builder-shell {
 
 .md-pb-field-input {
 	width: 100%;
-	height: 30px;
-	padding: 0 8px;
+	min-height: var(--gt-pb-control-large);
+	padding: 0 var(--gt-pb-space-2);
 	border: 1px solid var(--pb-border);
 	border-radius: var(--pb-radius);
 	font-size: 13px;
@@ -1893,13 +1906,11 @@ textarea:focus-visible,
 	}
 }
 
-/* Local Tabler SVGs in the Page Blocks chrome. Native editor icons stay native. */
-.md-pb-topbar button svg { width: 16px; height: 16px; flex: 0 0 16px; }
 .md-pb-topbar button:disabled { opacity: .55; cursor: wait; }
 
 @media (max-width: 680px) {
 	.md-pb-topbar-left { width: 100%; }
 	.md-pb-topbar-left .md-pb-toggle-btn { font-size: 11px; padding: 0 6px; gap: 4px; min-height: 36px; }
 	.md-pb-topbar-right [data-role="cancel"] { min-width: 30px; padding: 0 6px; }
-	.md-pb-topbar-right [data-role="cancel"] span { display: none; }
+	.md-pb-topbar-right [data-role="cancel"] span:not(.gt-pb-ui-icon) { display: none; }
 }

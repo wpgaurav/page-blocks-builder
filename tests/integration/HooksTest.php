@@ -75,19 +75,23 @@ final class HooksTest extends TestCase {
 		$db     = new gt_pb_db();
 		$events = array();
 
-		add_action( 'gt_pb_block_saved', static function ( $id, $data, $is_new ) use ( &$events ) {
+		$on_save = static function ( $id, $data, $is_new ) use ( &$events ) {
 			$events[] = array( 'saved', (int) $id, is_array( $data ), (bool) $is_new );
-		}, 10, 3 );
-		add_action( 'gt_pb_block_deleted', static function ( $id ) use ( &$events ) {
+		};
+		$on_delete = static function ( $id ) use ( &$events ) {
 			$events[] = array( 'deleted', (int) $id );
-		} );
+		};
+		add_action( 'gt_pb_block_saved', $on_save, 10, 3 );
+		add_action( 'gt_pb_block_deleted', $on_delete );
 
-		$id = (int) $db->insert( array( 'title' => 'Hook signature', 'slug' => 'gtpb-hook-sig', 'content' => 'x', 'status' => 'publish' ) );
-		$db->update( $id, array( 'content' => 'y' ) );
-		$db->delete( $id );
-
-		remove_all_actions( 'gt_pb_block_saved' );
-		remove_all_actions( 'gt_pb_block_deleted' );
+		try {
+			$id = (int) $db->insert( array( 'title' => 'Hook signature', 'slug' => 'gtpb-hook-sig', 'content' => 'x', 'status' => 'publish' ) );
+			$db->update( $id, array( 'content' => 'y' ) );
+			$db->delete( $id );
+		} finally {
+			remove_action( 'gt_pb_block_saved', $on_save );
+			remove_action( 'gt_pb_block_deleted', $on_delete );
+		}
 
 		$this->assertContains( array( 'saved', $id, true, true ), $events, 'insert must report is_new = true' );
 		$this->assertContains( array( 'saved', $id, true, false ), $events, 'update must report is_new = false' );

@@ -1,7 +1,9 @@
 /* Preview-only canvas chrome. Authored HTML receives no editor wrappers. */
 (function(root) {
 	'use strict';
-	function bridge(icons, enabled) {
+	function bridge(icons, enabled, frame, receive) {
+		var window = frame || globalThis.window;
+		var document = window.document;
 		var selected = null, editing = null, box, toolbar, gesture = null, gx, gy, endEditing = null, positionFrame = null, suppressClickUntil = 0;
 		var editableSections = new Set(), nativeEditable = true, scrollFrame = null;
 		window.__pbCanvasVisual = enabled;
@@ -14,7 +16,10 @@
 		function clipboardTarget(event) { var node=event.target;return window.__pbCanvasVisual && !editing && !gesture && !(node && (node.isContentEditable || node.closest && node.closest('input,textarea,select,[contenteditable="true"]'))); }
 		document.addEventListener('keydown',function(event){if(!clipboardTarget(event) || !(event.metaKey||event.ctrlKey) || event.altKey)return;var key=event.key.toLowerCase();if((key==='c'||key==='x') && selected && !window.getSelection().toString()){event.preventDefault();event.stopPropagation();send(Object.assign({type:'pb_canvas_clipboard',action:key==='x'?'cut':'copy'},ref(selected)));}});
 		document.addEventListener('paste',function(event){if(!clipboardTarget(event))return;var text=event.clipboardData && event.clipboardData.getData('text/plain');if(!text || !text.includes('page-blocks-clipboard'))return;event.preventDefault();send(Object.assign({type:'pb_canvas_clipboard',action:'paste',text:text},selected?ref(selected):{}));});
-		function send(data) { window.parent.postMessage(data, window.parent.location.origin); }
+		function send(data) {
+			if (receive) receive(data);
+			else window.parent.postMessage(data, window.parent.location.origin);
+		}
 		function section(node) { return node && node.closest('[data-pb-section]'); }
 		function nativeNode(node) { return node && node.closest('[data-pb-canvas-path]'); }
 		function ref(node) {
@@ -40,36 +45,36 @@
 			return text && !text.querySelector('div,section,article,ul,ol,table,form,header,footer,nav,aside') ? text : null;
 		}
 		function geometry(parent) {
-			var rect = parent.getBoundingClientRect(), computed=getComputedStyle(parent);
+			var rect = parent.getBoundingClientRect(), computed=window.getComputedStyle(parent);
 			function number(property) { return parseFloat(computed[property]) || 0; }
 			var px=number('paddingLeft'), py=number('paddingTop'), bx=number('borderLeftWidth'), by=number('borderTopWidth');
-			return { rootPath: parent.dataset.pbCanvasPath, sectionUid: section(parent).dataset.pbSection, viewportWidth:innerWidth,
+			return { rootPath: parent.dataset.pbCanvasPath, sectionUid: section(parent).dataset.pbSection, viewportWidth:window.innerWidth,
 				width:Math.max(1,rect.width - px - number('paddingRight') - bx - number('borderRightWidth')),
 				height:Math.max(1,rect.height - py - number('paddingBottom') - by - number('borderBottomWidth')), originX:px,originY:py,
 				elements: Array.prototype.filter.call(parent.children, function(n) { return n.dataset.pbCanvasPath && !n.dataset.pbGhost; }).map(function(n) {
-					var r = n.getBoundingClientRect(), c=getComputedStyle(n);
+					var r = n.getBoundingClientRect(), c=window.getComputedStyle(n);
 					return { path: n.dataset.pbCanvasPath, key: Array.from(n.classList).find(function(c) { return /^pb-node-[a-z0-9]+$/.test(c); }) || '', type: n.dataset.pbCanvasType, x: r.left - rect.left - px - bx + parent.scrollLeft, y: r.top - rect.top - py - by + parent.scrollTop, w: r.width, h: r.height, ml:parseFloat(c.marginLeft) || 0,mr:parseFloat(c.marginRight) || 0,mt:parseFloat(c.marginTop) || 0,mb:parseFloat(c.marginBottom) || 0 };
 				}) };
 		}
 		function position() {
 			if (!selected || !selected.isConnected || !window.__pbCanvasVisual) { if (box) box.hidden = true; return; }
 			var rect = (gesture && gesture.ghost ? gesture.ghost : selected).getBoundingClientRect();
-			if (rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) { box.hidden = true; return; }
+			if (rect.bottom <= 0 || rect.top >= window.innerHeight || rect.right <= 0 || rect.left >= window.innerWidth) { box.hidden = true; return; }
 			var canArrange = !!draggable(selected) && window.innerWidth > 768;
-			box.querySelector('[data-pb-move]').hidden = !movable(selected) || (!!draggable(selected) && innerWidth <= 768); box.querySelector('.pb-canvas-resize').hidden = !canArrange;
+			box.querySelector('[data-pb-move]').hidden = !movable(selected) || (!!draggable(selected) && window.innerWidth <= 768); box.querySelector('.pb-canvas-resize').hidden = !canArrange;
 			box.querySelector('[data-pb-move]').title=draggable(selected) ? 'Move freely' : 'Drag to reorder';
 			var duplicate=box.querySelector('[data-pb-action="duplicate"]');
-			if (duplicate) { var desktopOnly=selected.parentElement.classList.contains('pb-freeform') && innerWidth <= 768; duplicate.disabled=!!editing || desktopOnly; duplicate.title=desktopOnly ? 'Switch to Desktop to duplicate this freeform element.' : 'Duplicate'; }
+			if (duplicate) { var desktopOnly=selected.parentElement.classList.contains('pb-freeform') && window.innerWidth <= 768; duplicate.disabled=!!editing || desktopOnly; duplicate.title=desktopOnly ? 'Switch to Desktop to duplicate this freeform element.' : 'Duplicate'; }
 			box.hidden = false;
 			Object.assign(box.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' });
 			var width = toolbar.offsetWidth, height = toolbar.offsetHeight, gap = 8;
-			var left = Math.max(gap,Math.min(rect.left,innerWidth - width - gap));
+			var left = Math.max(gap,Math.min(rect.left,window.innerWidth - width - gap));
 			var top = rect.top - height - gap;
 			if (top < gap) top = rect.bottom + gap;
-			top = Math.max(gap,Math.min(top,innerHeight - height - gap));
+			top = Math.max(gap,Math.min(top,window.innerHeight - height - gap));
 			toolbar.style.bottom = 'auto'; toolbar.style.left = (left - rect.left) + 'px'; toolbar.style.top = (top - rect.top) + 'px';
 		}
-		function queuePosition() { if (positionFrame == null) positionFrame = requestAnimationFrame(function() { positionFrame = null; position(); }); }
+		function queuePosition() { if (positionFrame == null) positionFrame = window.requestAnimationFrame(function() { positionFrame = null; position(); }); }
 		function formatState() { if (!editing || !box) return; Array.from(box.querySelectorAll('[data-pb-format]')).forEach(function(button) { var command=button.dataset.pbFormat; if (command === 'bold' || command === 'italic') button.setAttribute('aria-pressed',String(document.queryCommandState(command))); }); }
 		function format(command) {
 			if (!editing) return;
@@ -105,14 +110,14 @@
 			box.querySelector('.pb-canvas-resize').hidden = !canDrag;
 			Array.from(box.querySelectorAll('[data-pb-native-action]')).forEach(function(b) { b.hidden = !nativeEditable || !nativeNode(node); });
 			position(); if (document.queryCommandState) formatState();
-			if (notify && node) send(Object.assign({ type: 'pb_canvas_select', html: node.innerHTML, text: node.textContent, attributes: { src: node.getAttribute('src') || '', alt: node.getAttribute('alt') || '', href: node.getAttribute('href') || '', className: node.getAttribute('class') || '' }, computed: { color: getComputedStyle(node).color, fontSize: getComputedStyle(node).fontSize } }, ref(node)));
+			if (notify && node) send(Object.assign({ type: 'pb_canvas_select', html: node.innerHTML, text: node.textContent, attributes: { src: node.getAttribute('src') || '', alt: node.getAttribute('alt') || '', href: node.getAttribute('href') || '', className: node.getAttribute('class') || '' }, computed: { color: window.getComputedStyle(node).color, fontSize: window.getComputedStyle(node).fontSize } }, ref(node)));
 		}
 		function pointerMatches(event) { return !event || gesture.pointerId == null || event.pointerId == null || gesture.pointerId === event.pointerId; }
 		function start(event, resize) {
 			if (event.button !== 0 || event.isPrimary === false || !selected || editing || !window.__pbCanvasVisual || gesture) return;
 			var node = movable(selected); if (!node) return;
 			var parent = node.parentElement, free = parent.classList.contains('pb-freeform');
-			if (free && innerWidth <= 768 || resize && !free) return;
+			if (free && window.innerWidth <= 768 || resize && !free) return;
 			var model = free ? geometry(parent) : null, index = model ? model.elements.findIndex(function(e) { return e.path === node.dataset.pbCanvasPath; }) : -1;
 			if (free && index < 0) return;
 			event.preventDefault(); event.stopPropagation();
@@ -147,7 +152,7 @@
 				g.parent.appendChild(g.ghost); if (!g.duplicate) g.node.style.visibility = 'hidden';
 				gx = document.createElement('div'); gy = document.createElement('div'); gx.className = gy.className = 'pb-canvas-guide'; g.parent.append(gx,gy);
 			}
-			scrollFrame = requestAnimationFrame(autoScroll);
+			scrollFrame = window.requestAnimationFrame(autoScroll);
 		}
 		function flowTarget(g) {
 			var items = Array.from(g.parent.children).filter(function(n) { return n.dataset.pbCanvasPath && !n.dataset.pbGhost; });
@@ -159,7 +164,7 @@
 				var a = rects[i], b = rects[i + 1];
 				if (Math.min(a.bottom,b.bottom) > Math.max(a.top,b.top) && Math.abs(a.left-b.left) > 2) { horizontal = true; reverse = a.left > b.left; break; }
 			}
-			if (!horizontal && /column-reverse/.test(getComputedStyle(g.parent).flexDirection)) reverse = true;
+			if (!horizontal && /column-reverse/.test(window.getComputedStyle(g.parent).flexDirection)) reverse = true;
 			var best = null, distance = Infinity;
 			items.forEach(function(item,index) {
 				if (item === g.node) return;
@@ -182,8 +187,8 @@
 				if (best) Object.assign(g.line.style,best.horizontal ? {left:(best.edge-1)+'px',top:best.rect.top+'px',width:'3px',height:best.rect.height+'px'} : {left:best.rect.left+'px',top:(best.edge-1)+'px',width:best.rect.width+'px',height:'3px'});
 				var label = best ? 'Drop ' + (best.after ? 'after ' : 'before ') + (best.item.dataset.pbCanvasType || 'block').replace('core/','') : 'Drag to reorder';
 				if (g.label.textContent !== label) g.label.textContent = label;
-				g.label.style.left = Math.max(8,Math.min(g.lastX+14,innerWidth-(g.label.offsetWidth || 160)-8))+'px';
-				g.label.style.top = Math.max(8,Math.min(g.lastY+18,innerHeight-(g.label.offsetHeight || 30)-8))+'px';
+				g.label.style.left = Math.max(8,Math.min(g.lastX+14,window.innerWidth-(g.label.offsetWidth || 160)-8))+'px';
+				g.label.style.top = Math.max(8,Math.min(g.lastY+18,window.innerHeight-(g.label.offsetHeight || 30)-8))+'px';
 				return;
 			}
 			var parentRect = g.parent.getBoundingClientRect(), event = g.lastEvent;
@@ -215,25 +220,25 @@
 			var factor = Math.min(2,(time-(g.scrollTime || time-16))/16); g.scrollTime = time;
 			function speed(point,low,high) { var edge = Math.min(56,(high-low)/3); if (edge <= 0) return 0; return point < low+edge ? -18*Math.min(1,(low+edge-point)/edge)*factor : point > high-edge ? 18*Math.min(1,(point-high+edge)/edge)*factor : 0; }
 			var cursor = g.parent, scrollers = [];
-			while (cursor && cursor !== document.body && cursor !== document.documentElement) { var computed = getComputedStyle(cursor); if (/(auto|scroll)/.test(computed.overflow + computed.overflowY + computed.overflowX)) scrollers.push(cursor); cursor = cursor.parentElement; }
+			while (cursor && cursor !== document.body && cursor !== document.documentElement) { var computed = window.getComputedStyle(cursor); if (/(auto|scroll)/.test(computed.overflow + computed.overflowY + computed.overflowX)) scrollers.push(cursor); cursor = cursor.parentElement; }
 			scrollers.push(document.scrollingElement || document.documentElement);
 			for (var i = 0; i < scrollers.length; i++) {
-				var node = scrollers[i], viewport = i === scrollers.length-1, rect = viewport ? {left:0,top:0,right:innerWidth,bottom:innerHeight} : node.getBoundingClientRect();
-				var left = Math.max(0,rect.left), right = Math.min(innerWidth,rect.right), top = Math.max(0,rect.top), bottom = Math.min(innerHeight,rect.bottom);
+				var node = scrollers[i], viewport = i === scrollers.length-1, rect = viewport ? {left:0,top:0,right:window.innerWidth,bottom:window.innerHeight} : node.getBoundingClientRect();
+				var left = Math.max(0,rect.left), right = Math.min(window.innerWidth,rect.right), top = Math.max(0,rect.top), bottom = Math.min(window.innerHeight,rect.bottom);
 				if (g.lastX < left-24 || g.lastX > right+24 || g.lastY < top-24 || g.lastY > bottom+24) continue;
 				var dx = speed(g.lastX,left,right), dy = speed(g.lastY,top,bottom), oldX = viewport ? window.scrollX : node.scrollLeft, oldY = viewport ? window.scrollY : node.scrollTop;
-				var width = viewport ? innerWidth : node.clientWidth, height = viewport ? innerHeight : node.clientHeight;
+				var width = viewport ? window.innerWidth : node.clientWidth, height = viewport ? window.innerHeight : node.clientHeight;
 				dx = Math.max(-oldX,Math.min(node.scrollWidth-width-oldX,dx)); dy = Math.max(-oldY,Math.min(node.scrollHeight-height-oldY,dy));
 				if (Math.abs(dx) < .1 && Math.abs(dy) < .1) continue;
 				if (viewport) window.scrollBy(dx,dy); else { node.scrollLeft += dx; node.scrollTop += dy; }
 				paintGesture(g); queuePosition(); break;
 			}
-			scrollFrame = requestAnimationFrame(autoScroll);
+			scrollFrame = window.requestAnimationFrame(autoScroll);
 		}
 		function cleanup() {
 			if (!gesture) return;
 			var g = gesture; gesture = null;
-			if (scrollFrame != null) { cancelAnimationFrame(scrollFrame); scrollFrame = null; }
+			if (scrollFrame != null) { window.cancelAnimationFrame(scrollFrame); scrollFrame = null; }
 			if (g.active) {
 				suppressClickUntil = Date.now()+250; toolbar.style.visibility = '';
 				if (g.flow) { g.node.style.opacity = g.oldOpacity; g.line.remove(); g.label.remove(); }
@@ -336,10 +341,10 @@
 				else { select(null,false); send({type:'pb_canvas_clear'}); }
 			}
 		});
-		window.addEventListener('scroll', function() { if (gesture && gesture.active) paintGesture(gesture); queuePosition(); }, true); window.addEventListener('resize', function() { queuePosition(); send({type:'pb_canvas_viewport',width:innerWidth}); });
+		window.addEventListener('scroll', function() { if (gesture && gesture.active) paintGesture(gesture); queuePosition(); }, true); window.addEventListener('resize', function() { queuePosition(); send({type:'pb_canvas_viewport',width:window.innerWidth}); });
 		document.addEventListener('input',function() { if (editing) queuePosition(); });
 		document.addEventListener('selectionchange',function() { if (document.queryCommandState) formatState(); });
-		send({type:'pb_canvas_viewport',width:innerWidth});
+		send({type:'pb_canvas_viewport',width:window.innerWidth});
 	}
-	root.gtPbCanvasBridge = { script: function(icons, enabled) { return '(' + bridge.toString() + ')(' + JSON.stringify(icons || {}) + ',' + !!enabled + ');'; } };
+	root.gtPbCanvasBridge = { mount: bridge, script: function(icons, enabled) { return '(' + bridge.toString() + ')(' + JSON.stringify(icons || {}) + ',' + !!enabled + ');'; } };
 })(typeof window !== 'undefined' ? window : this);

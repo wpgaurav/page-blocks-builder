@@ -111,5 +111,14 @@
 		for (var pair of [['alt',image.alt || ''],['srcset',''],['sizes','']]) { result=replaceAttribute(result,{path:edit.path,tagName:edit.tagName},pair[0],pair[1],doc); if (result === null) return null; }
 		return result;
 	}
-	return { sectionHtml: sectionHtml, markSections: markSections, sourceElement: sourceElement, replaceInnerHtml: replaceInnerHtml, replaceAttribute: replaceAttribute, replaceImageSource:replaceImageSource };
+	function prepareStaticThemeLayout(doc) {
+		if (!doc.body.classList.contains('stackless-theme')) return;
+		var toggle = doc.querySelector('.site-nav-toggle[data-st-toggle="nav"][aria-controls]');
+		var nav = toggle && doc.getElementById(toggle.getAttribute('aria-controls'));
+		// Stackless normally applies this class when its menu script starts.
+		// Reproduce its closed layout when the editable frame blocks scripts.
+		if (nav && nav.classList.contains('site-nav')) doc.documentElement.classList.add('js');
+	}
+
+	return { sectionHtml: sectionHtml, markSections: markSections, sourceElement: sourceElement, replaceInnerHtml: replaceInnerHtml, replaceAttribute: replaceAttribute, replaceImageSource:replaceImageSource, prepareStaticThemeLayout:prepareStaticThemeLayout };
 });

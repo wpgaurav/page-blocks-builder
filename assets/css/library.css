@@ -5,7 +5,7 @@
  */
 
 #gt-pb-library {
-	margin-top: 12px;
+	margin-top: var(--gt-pb-space-4);
 }
 
 /* ── Toolbar ── */
@@ -14,9 +14,9 @@
 	display: flex;
 	align-items: flex-end;
 	justify-content: space-between;
-	gap: 16px;
+	gap: var(--gt-pb-space-4);
 	flex-wrap: wrap;
-	margin-bottom: 12px;
+	margin-bottom: var(--gt-pb-space-4);
 }
 
 /* The filters are a WordPress subsubsub list; these few rules only make the
@@ -69,7 +69,7 @@
 .gt-pb-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-	gap: 16px;
+	gap: var(--gt-pb-space-4);
 }
 
 .gt-pb-card {
@@ -146,10 +146,10 @@
 }
 
 .gt-pb-card-body {
-	padding: 12px 14px 14px;
+	padding: var(--gt-pb-space-4);
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: var(--gt-pb-space-2);
 	flex: 1;
 }
 
@@ -355,7 +355,7 @@
 	justify-content: space-between;
 	gap: 12px;
 	flex-wrap: wrap;
-	padding: 8px 12px;
+	padding: var(--gt-pb-space-2) var(--gt-pb-space-4);
 	margin-bottom: 12px;
 	background: #fff;
 	border: 1px solid #c3c4c7;

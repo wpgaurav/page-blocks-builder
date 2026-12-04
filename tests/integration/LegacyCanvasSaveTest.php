@@ -18,7 +18,7 @@ final class LegacyCanvasSaveTest extends TestCase {
 		return $method->invoke( $GLOBALS['gt_page_blocks_builder'], $this->post_id );
 	}
 
-	private function save( array $sections, ?string $hash = null ): array {
+	private function save( array $sections, ?string $hash = null, ?string $template = 'default-template', ?string $metadata_hash = null ): array {
 		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Preserve test request state; the real handler verifies the generated nonce.
 		$old_post = $_POST;
 		$_POST    = wp_slash(
@@ -27,7 +27,8 @@ final class LegacyCanvasSaveTest extends TestCase {
 				'pb_nonce'      => wp_create_nonce( gt_page_blocks_builder_nonce_action( $this->post_id ) ),
 				'sections'      => wp_json_encode( $sections ),
 				'content_hash'  => $hash ?? hash( 'sha256', get_post_field( 'post_content', $this->post_id, 'raw' ) ),
-				'page_template' => 'default-template',
+				'page_template' => $template ?? '',
+				'metadata_hash' => $metadata_hash ?? '',
 			)
 		);
 		$handler  = static function () {
@@ -50,6 +51,87 @@ final class LegacyCanvasSaveTest extends TestCase {
 			remove_filter( 'wp_die_ajax_handler', $handler );
 		}
 		return json_decode( $output, true, 512, JSON_THROW_ON_ERROR );
+	}
+
+	public function test_save_without_template_keeps_the_theme_default(): void {
+		$this->post_id = (int) wp_insert_post(
+			wp_slash(
+				array(
+					'post_type'    => 'page',
+					'post_title'   => 'Keep the theme default on save',
+					'post_content' => '<!-- wp:gt-page-block/page-block {"content":"Old section"} /-->',
+				)
+			)
+		);
+		$this->assertTrue( $this->save( $this->sections(), null, null )['success'] );
+		$this->assertSame( '', get_page_template_slug( $this->post_id ) );
+		$this->assertFalse( metadata_exists( 'post', $this->post_id, '_wp_page_template' ) );
+	}
+
+	public function test_outline_metadata_round_trips_and_hidden_sections_emit_no_assets_or_markup(): void {
+		$css = '.outline-hidden-test{color:red}';
+		$code = get_comment_delimited_block_content(
+			GT_Page_Blocks_Builder::BLOCK_NAME,
+			array( 'name' => 'Hidden panel', 'content' => '<section id="outline-original">Outline code</section>', 'css' => $css, 'js' => 'window.outlineFixture = true;' ),
+			''
+		);
+		$paragraph = '<!-- wp:paragraph {"metadata":{"name":"Local label","gtPbbHidden":true}} --><p id="outline-paragraph">Original text</p><!-- /wp:paragraph -->';
+		$this->post_id = (int) wp_insert_post( wp_slash( array(
+			'post_type' => 'page',
+			'post_title' => 'Navigator visibility fixture',
+			'post_content' => $code . "\n\n" . $paragraph,
+		) ) );
+		$sections = $this->sections();
+		$sections[0]['sectionHidden'] = true;
+		$this->assertTrue( $this->save( $sections )['success'] );
+		$saved = $this->sections();
+		$this->assertTrue( $saved[0]['sectionHidden'] );
+		$this->assertTrue( $saved[1]['sectionHidden'] );
+		$this->assertSame( 'Local label', $saved[1]['authorLabel'] );
+		$this->assertSame( $paragraph, $saved[1]['serialized'] );
+		$this->assertSame( $sections[0]['content'], $saved[0]['content'] );
+		$this->assertSame( $sections[0]['css'], $saved[0]['css'] );
+		$this->assertSame( $sections[0]['js'], $saved[0]['js'] );
+		$blocks = parse_blocks( get_post_field( 'post_content', $this->post_id, 'raw' ) );
+		$this->assertSame( array(), GT_Page_Blocks_Builder::find_page_blocks( $blocks, false ) );
+		$this->assertSame( '', trim( do_blocks( get_post_field( 'post_content', $this->post_id, 'raw' ) ) ) );
+	}
+
+	public function test_theme_template_subdirectory_survives_a_builder_save(): void {
+		$this->post_id = (int) wp_insert_post( array(
+			'post_type'    => 'page',
+			'post_title'   => 'Keep the theme sidebar template',
+			'post_content' => wp_slash( '<!-- wp:gt-page-block/page-block {"content":"Original"} /-->' ),
+		) );
+		$template = 'page-templates/sidebar-fixture.php';
+		$allow = static fn( $templates ) => $templates + array( $template => 'Sidebar fixture' );
+		add_filter( 'theme_page_templates', $allow );
+		try {
+			$this->assertTrue( $this->save( $this->sections(), null, $template )['success'] );
+			$this->assertSame( $template, get_page_template_slug( $this->post_id ) );
+			$selected = new ReflectionMethod( GT_Page_Blocks_Builder::class, 'get_builder_post_template_slug' );
+			$this->assertSame( $template, $selected->invoke( $GLOBALS['gt_page_blocks_builder'], $this->post_id ) );
+			$this->assertFalse( $this->save( $this->sections(), null, 'unavailable-template.php' )['success'] );
+			$this->assertSame( $template, get_page_template_slug( $this->post_id ) );
+		} finally {
+			remove_filter( 'theme_page_templates', $allow );
+		}
+	}
+
+	public function test_stale_page_settings_do_not_replace_a_newer_template(): void {
+		$this->post_id = (int) wp_insert_post( array(
+			'post_type'    => 'page',
+			'post_title'   => 'Metadata conflict fixture',
+			'post_content' => wp_slash( '<!-- wp:gt-page-block/page-block {"content":"Original"} /-->' ),
+		) );
+		$hash = new ReflectionMethod( GT_Page_Blocks_Builder::class, 'builder_metadata_hash' );
+		$metadata = $hash->invoke( $GLOBALS['gt_page_blocks_builder'], $this->post_id );
+		$sections = $this->sections();
+		$sections[0]['content'] = 'Stale edit';
+		update_post_meta( $this->post_id, '_wp_page_template', 'page-blocks-full-builder.php' );
+		$this->assertFalse( $this->save( $sections, null, 'default-template', $metadata )['success'] );
+		$this->assertSame( 'page-blocks-full-builder.php', get_page_template_slug( $this->post_id ) );
+		$this->assertSame( 'Original', $this->sections()[0]['content'] );
 	}
 
 	public function test_library_creation_returns_its_id_when_saved_hook_writes_other_data(): void {

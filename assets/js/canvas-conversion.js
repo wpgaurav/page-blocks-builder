@@ -194,5 +194,5 @@
 		group.innerBlocks = extra.before.concat(group.innerBlocks || [],extra.after);
 		return api.serialize([group]);
 	}
-	return {visualToCode:visualToCode,codeToVisual:codeToVisual};
+	return {visualToCode:visualToCode,codeToVisual:codeToVisual,assertIndependentHtml:sourceTree};
 });

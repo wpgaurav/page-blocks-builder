@@ -97,6 +97,20 @@ class gt_pb_rest_api {
 			'callback'            => array( $this, 'render_item' ),
 			'permission_callback' => array( $this, 'read_permissions' ),
 		) );
+
+		register_rest_route( self::REST_NAMESPACE, '/blocks/by-slug/(?P<slug>[^/]+)', array(
+			'methods'             => WP_REST_Server::READABLE,
+			'callback'            => array( $this, 'get_published_by_slug' ),
+			'permission_callback' => array( $this, 'read_permissions' ),
+		) );
+	}
+
+	public function get_published_by_slug( WP_REST_Request $request ) {
+		$row = $this->db->get_by_slug( (string) $request['slug'] );
+		if ( ! $row || 'publish' !== $row->status ) {
+			return new WP_Error( 'not_found', __( 'A required library section is missing or unpublished.', 'page-blocks-builder' ), array( 'status' => 404 ) );
+		}
+		return rest_ensure_response( $this->prepare_item_summary( $row ) );
 	}
 
 	public function read_permissions(): bool {

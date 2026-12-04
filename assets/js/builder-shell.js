@@ -12,38 +12,13 @@
 	var config = window.mdPbBuilder || {};
 	var previewDom = window.gtPbPreviewDom;
 	var canvasEditor = null;
+	var navigatorPanel = null;
+	var useNavigator = !!config.sectionsNavigator && !!window.gtPbSectionsNavigator;
 
-	// Enter sends, so the button is an affordance rather than the instruction.
-	// Same reasoning as Claude's own composer: an arrow, not a word.
-	var SEND_ICON = '<svg class="md-pb-btn-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" ' +
-		'stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" ' +
-		'aria-hidden="true" focusable="false">' +
-		'<line x1="12" y1="19" x2="12" y2="6"/><polyline points="5 13 12 6 19 13"/>' +
-		'</svg>';
+	function icon(name) {
+		return '<span class="gt-pb-ui-icon" data-icon="' + name + '" aria-hidden="true"></span>';
+	}
 
-	// Stacked sheets — the whole document rather than the section in hand.
-	var PAGE_ICON = '<svg class="md-pb-btn-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" ' +
-		'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
-		'aria-hidden="true" focusable="false">' +
-		'<path d="M8 4h9a2 2 0 0 1 2 2v10"/><rect x="4" y="8" width="12" height="12" rx="2"/>' +
-		'</svg>';
-
-	// A link with a slash through it — the section stops following the library
-	// block it points at.
-	var UNLINK_ICON = '<svg class="md-pb-btn-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" ' +
-		'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ' +
-		'aria-hidden="true" focusable="false">' +
-		'<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 0 1 3.6 8.5"/>' +
-		'<line x1="8" y1="12" x2="12" y2="12"/><line x1="3" y1="3" x2="21" y2="21"/>' +
-		'</svg>';
-
-	// WordPress' own gear glyph, inlined — dashicons are an admin stylesheet
-	// and this shell renders on the front end.
-	var GEAR_ICON = '<svg class="md-pb-btn-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" ' +
-		'stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">' +
-		'<circle cx="12" cy="12" r="3"/>' +
-		'<path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z"/>' +
-		'</svg>';
 	var app = document.getElementById('md-pb-builder-app');
 	var state = {
 		sections: [],
@@ -56,6 +31,7 @@
 		showCode: config.builderMode !== 'visual',
 		visualMode: config.builderMode === 'visual',
 		showPreview: true,
+		previewLayout: config.themePreviewUrl ? 'theme' : 'content',
 		showSidebar: true,
 		previewViewport: 'desktop',
 		activeEditorKey: 'html',
@@ -169,6 +145,13 @@
 		section.kind = source.kind === 'foreign' ? 'foreign' : 'block';
 		section.blockName = typeof source.blockName === 'string' ? source.blockName : '';
 		section.label = typeof source.label === 'string' ? source.label : '';
+		section.authorLabel = typeof source.authorLabel === 'string' ? source.authorLabel : '';
+		section.typeLabel = typeof source.typeLabel === 'string' ? source.typeLabel : '';
+		section.sourceId = Number.isInteger(source.sourceId) ? source.sourceId : undefined;
+		section.sourceName = typeof source.sourceName === 'string' ? source.sourceName : '';
+		section.sectionHidden = !!source.sectionHidden;
+		section.localCopy = !!source.localCopy;
+		section.placeholder = !!source.placeholder;
 		// The original markup. This is what gets written back on save, so a
 		// block the builder cannot edit round-trips byte for byte.
 		section.serialized = typeof source.serialized === 'string' ? source.serialized : '';
@@ -197,15 +180,12 @@
 	}
 
 	function sanitizeSections(input) {
-		if (!Array.isArray(input)) {
-			return [createDefaultSection()];
-		}
-
-		var sections = input.map(normalizeSection);
-		return sections.length ? sections : [createDefaultSection()];
+		if (Array.isArray(input) && input.length) return input.map(normalizeSection);
+		return [normalizeSection({ placeholder: true })];
 	}
 
 	function getSectionDisplayName(section, index) {
+		if (useNavigator && section) return window.gtPbSectionsNavigator.describe(section).title;
 		if (section && section.kind === 'foreign') {
 			return section.label || section.blockName || 'Block';
 		}
@@ -233,7 +213,7 @@
 	}
 
 	function isLinked(section) {
-		return !!(section && section.kind !== 'foreign' && section.blockId > 0);
+		return !!(section && section.kind !== 'foreign' && (section.blockId > 0 || (section.blockSlug && !String(section.content || '').trim())));
 	}
 
 	// A section is addressed by the id on its outermost element. Where the
@@ -299,7 +279,7 @@
 	 * @return {boolean} Whether the content changed.
 	 */
 	function ensureSectionRootId(section) {
-		if (!section || isForeign(section) || isLinked(section) || section.visualData || section.nativeContent) {
+		if (useNavigator || !section || isForeign(section) || isLinked(section) || section.visualData || section.nativeContent) {
 			return false;
 		}
 
@@ -559,6 +539,13 @@
 				name: n.name,
 				blockName: n.blockName,
 				label: n.label,
+				authorLabel: n.authorLabel,
+				typeLabel: n.typeLabel,
+				sourceName: n.sourceName,
+				sourceId: n.sourceId,
+				sectionHidden: n.sectionHidden,
+				localCopy: n.localCopy,
+				placeholder: n.placeholder,
 				serialized: n.serialized,
 				rendered: n.rendered,
 				blockId: n.blockId,
@@ -587,6 +574,7 @@
 				// Keep the page revision this draft actually started from. A
 				// freshly loaded hash would approve overwriting newer edits.
 				contentHash: draftMissingBaseline ? null : config.contentHash || null,
+				metadataHash: draftMissingBaseline ? null : config.metadataHash || null,
 				sections: getAutosaveDraftSections(),
 				pageTitle: state.pageTitle,
 				pageSlug: state.pageSlug,
@@ -637,13 +625,14 @@
 	// -------------------------------------------------------------------------
 
 	function needsServerPreview() {
-		if (config.previewRequiresServer || state.visualMode) return true;
+		if (state.previewLayout !== 'content' || config.previewRequiresServer || state.visualMode) return true;
 		if (!Array.isArray(state.sections) || !state.sections.length) {
 			return false;
 		}
 
 		return state.sections.some(function(section) {
-			return !!(section && (section.phpExec || section.format || section.nativeContent || (section.kind === 'foreign' && /^core\//.test(section.blockName))));
+			return !!(section && !section.collapsed && !section.sectionHidden &&
+				(isLinked(section) || section.phpExec || section.format || section.nativeContent || (section.kind === 'foreign' && /^core\//.test(section.blockName))));
 		});
 	}
 
@@ -677,6 +666,45 @@
 		});
 	}
 
+	function requestThemeDocument(sections) {
+		var form = new window.URLSearchParams();
+		form.set('post_id', String(config.postId));
+		form.set('pb_nonce', config.previewNonce);
+		form.set('sections', JSON.stringify(sections));
+		form.set('template', state.pageTemplate || '');
+		form.set('title', state.pageTitle || '');
+		return window.fetch(config.themePreviewUrl, {
+			method: 'POST', credentials: 'same-origin', redirect: 'error', body: form
+		}).then(function(response) {
+			if (!response.ok || response.headers.get('X-GT-PBB-Document') !== '1') throw new Error('Theme preview did not render.');
+			return response.text();
+		}).then(function(html) {
+			var head = /<head(?:\s[^>]*)?>/i;
+			if (!head.test(html)) throw new Error('Theme preview has no document head.');
+			var base = '<base href="' + escapeAttribute(config.previewBaseUrl) + '">';
+			return html.replace(head, function(tag) { return tag + base; });
+		});
+	}
+
+	function mountThemeCanvas(frameWindow) {
+		var doc = frameWindow.document;
+		previewDom.prepareStaticThemeLayout(doc);
+		// Suppress theme links and forms while editing. The interaction mode runs them separately.
+		doc.addEventListener('click', function(event) {
+			var target = event.target.closest && event.target.closest('a,button');
+			if (target && !target.closest('.pb-canvas-tools')) event.preventDefault();
+		}, true);
+		doc.addEventListener('submit', function(event) { event.preventDefault(); });
+		var style = doc.createElement('style');
+		style.textContent = '[data-pb-editable-hover]{outline:1px dashed #3858e9;cursor:text}[contenteditable="true"]{outline:2px solid #3858e9}';
+		doc.head.appendChild(style);
+		legacyPreviewText(frameWindow, handlePreviewMessage);
+		if (window.gtPbCanvasBridge && window.gtPbCanvasLayout) {
+			frameWindow.gtPbCanvasLayout = window.gtPbCanvasLayout;
+			window.gtPbCanvasBridge.mount(config.icons, state.visualMode, frameWindow, handlePreviewMessage);
+		}
+	}
+
 	function collectPreviewAssets() {
 		var styleUrls = [];
 		var inlineStyles = config.previewGlobalCss ? [config.previewGlobalCss] : [];
@@ -701,6 +729,135 @@
 		};
 	}
 
+	function handlePreviewMessage(data) {
+		if (data && /^pb_canvas_/.test(data.type || '') && canvasEditor) { canvasEditor.handleMessage(data); return; }
+
+		if (data && 'md_pb_section_focus' === data.type) {
+			selectSectionFromPreview(indexOfUid(data.sectionUid));
+			return;
+		}
+
+		if (!data || data.type !== 'md_pb_inline_edit') {
+			return;
+		}
+
+		// Resolve by uid, not by the index the preview happened to hold: a
+		// reorder between render and edit would otherwise apply the edit to
+		// whichever section moved into that slot.
+		var idx = indexOfUid(data.sectionUid);
+
+		if (typeof idx !== 'number' || idx < 0 || idx >= state.sections.length) {
+			return;
+		}
+
+		var section = state.sections[idx];
+		if (!section || !section.content || section.kind === 'foreign' || section.blockId) {
+			return;
+		}
+
+		// Replace only the selected source range. Serializing the fragment
+		// would add closing tags that belong to a later section.
+		var updatedHtml = previewDom.replaceInnerHtml(section.content, data, document);
+		if (updatedHtml !== null) {
+			section.content = updatedHtml;
+			// Sync to CodeMirror if this is the selected section
+			if (idx === state.selectedIndex) {
+				if (state.hasCodeMirror && state.editors.html) {
+					state.syncingEditors = true;
+					setEditorValue(state.editors.html, section.content);
+					state.syncingEditors = false;
+				} else if (dom.textareaHtml) {
+					dom.textareaHtml.value = section.content;
+				}
+			}
+
+			renderIndexList();
+			queueAutosave();
+			// Don't re-render preview — we edited it in-place
+		} else {
+			queuePreviewRender(0, true);
+			window.alert('This text could not be matched to its source. Edit it in the HTML panel instead.');
+		}
+	}
+
+	function legacyPreviewText(window, receive) {
+		var document = window.document;
+		var tags = 'h1,h2,h3,h4,h5,h6,p,li,td,th,figcaption,blockquote,label,cite,dt,dd,summary,a';
+		var editing = null, original = '', start = '';
+		function send(data) {
+			if (receive) receive(data);
+			else window.parent.postMessage(data, '*');
+		}
+		function section(node) {
+			if (node && node.nodeType === 3) node = node.parentElement;
+			return node && node.closest && node.closest('[data-pb-section]');
+		}
+		function focus(node) {
+			var owner = section(node);
+			if (owner) send({ type: 'md_pb_section_focus', sectionUid: owner.dataset.pbSection });
+		}
+		function text(node) {
+			var element = node.closest && node.closest(tags);
+			return element && section(element) ? element : null;
+		}
+		function sync(element) {
+			if (!element || element !== editing || element.innerHTML === original) return;
+			var owner = section(element), path = [], node = element;
+			while (owner && node !== owner) {
+				path.unshift(Array.prototype.indexOf.call(node.parentElement.children, node));
+				node = node.parentElement;
+			}
+			if (owner) {
+				path.unshift(Number(owner.dataset.pbRootIndex));
+				send({
+					type: 'md_pb_inline_edit', sectionUid: owner.dataset.pbSection,
+					tagName: element.localName, oldHtml: original, newHtml: element.innerHTML, path: path
+				});
+			}
+			original = element.innerHTML;
+		}
+		document.addEventListener('pointerdown', function(event) { focus(event.target); }, true);
+		document.addEventListener('focusin', function(event) { focus(event.target); }, true);
+		document.addEventListener('selectionchange', function() { var selection = document.getSelection(); if (selection) focus(selection.anchorNode); });
+		document.addEventListener('mouseover', function(event) {
+			var element = text(event.target);
+			if (element && element !== editing) element.setAttribute('data-pb-editable-hover', '');
+		});
+		document.addEventListener('mouseout', function(event) {
+			var element = text(event.target);
+			if (element) element.removeAttribute('data-pb-editable-hover');
+		});
+		document.addEventListener('click', function(event) {
+			var element = text(event.target);
+			if (window.__pbCanvasVisual || window.__pbCanvasWorkspaceVisual || !element || element === editing ||
+				element.closest('[data-pb-foreign],[data-pb-linked],[data-pb-v-id]') ||
+				element.querySelector('div,section,article,ul,ol,table,form,header,footer,nav,aside')) return;
+			event.preventDefault();
+			event.stopPropagation();
+			element.removeAttribute('data-pb-editable-hover');
+			element.contentEditable = 'true';
+			editing = element;
+			original = start = element.innerHTML;
+			element.focus();
+			var range = document.createRange(), selection = window.getSelection();
+			range.selectNodeContents(element);
+			selection.removeAllRanges();
+			selection.addRange(range);
+		}, true);
+		document.addEventListener('input', function(event) { sync(event.target); });
+		document.addEventListener('focusout', function(event) {
+			if (event.target !== editing) return;
+			sync(editing);
+			editing.contentEditable = 'false';
+			editing = null;
+		});
+		document.addEventListener('keydown', function(event) {
+			if (!editing || event.isComposing) return;
+			if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); editing.blur(); }
+			if (event.key === 'Escape') { editing.innerHTML = start; sync(editing); editing.blur(); }
+		});
+	}
+
 	function buildPreviewDoc(renderedData) {
 		var html = [];
 		var css = [];
@@ -708,7 +865,7 @@
 		var footerJs = [];
 
 		state.sections.forEach(function(section, i) {
-			if (section.collapsed) {
+			if (section.collapsed || section.sectionHidden) {
 				return;
 			}
 
@@ -808,56 +965,7 @@
 		// box and looks like the builder lost it.
 		if (config.previewRevealJs) scripts.push(config.previewRevealJs);
 
-		// Inline text editing script
-		scripts.push(
-			'(function(){' +
-			'var SEL="h1,h2,h3,h4,h5,h6,p,li,td,th,figcaption,blockquote,label,cite,dt,dd,summary,a";' +
-			'var editing=null,origText="",origHtml="",startHtml="";' +
-			// Pointing at something in the preview is a statement about which
-			// section you are working on. Sent on mousedown so the panel and
-			// the code editors have already followed by the time the click
-			// opens an inline edit.
-			'function focusSection(node){' +
-			'if(node&&node.nodeType===3)node=node.parentElement;' +
-			'var sec=node&&node.closest?node.closest("[data-pb-section]"):null;' +
-			'if(sec)window.parent.postMessage({type:"md_pb_section_focus",sectionUid:sec.getAttribute("data-pb-section")},"*");' +
-			'}' +
-			'document.addEventListener("pointerdown",function(e){focusSection(e.target);},true);' +
-			'document.addEventListener("focusin",function(e){focusSection(e.target);},true);' +
-			'document.addEventListener("selectionchange",function(){var s=document.getSelection();if(s)focusSection(s.anchorNode);});' +
-			'document.addEventListener("mouseover",function(e){var el=e.target.closest(SEL);if(el&&el!==editing)el.setAttribute("data-pb-editable-hover","");});' +
-			'document.addEventListener("mouseout",function(e){var el=e.target.closest(SEL);if(el)el.removeAttribute("data-pb-editable-hover");});' +
-			'document.addEventListener("click",function(e){' +
-			'var el=e.target.closest(SEL);' +
-			'if(window.__pbCanvasVisual||window.__pbCanvasWorkspaceVisual)return;' +
-			'if(!el||el.contentEditable==="true"||el.closest("[data-pb-foreign],[data-pb-linked],[data-pb-v-id]"))return;' +
-			'if(el.querySelector("div,section,article,ul,ol,table,form,header,footer,nav,aside"))return;' +
-			'e.preventDefault();e.stopPropagation();' +
-			'el.removeAttribute("data-pb-editable-hover");' +
-			'el.contentEditable="true";editing=el;origText=el.textContent;origHtml=el.innerHTML;startHtml=origHtml;' +
-			'el.focus();' +
-			'try{var r=document.createRange();r.selectNodeContents(el);var s=window.getSelection();s.removeAllRanges();s.addRange(r);}catch(x){}' +
-			'},true);' +
-			'function syncEdit(el){' +
-			'if(!el||el!==editing||el.innerHTML===origHtml)return;' +
-			'var sec=el.closest("[data-pb-section]"),path=[],node=el;' +
-			'while(sec&&node!==sec){path.unshift(Array.prototype.indexOf.call(node.parentElement.children,node));node=node.parentElement;}' +
-			'if(sec)path.unshift(Number(sec.getAttribute("data-pb-root-index")));' +
-			'if(sec)window.parent.postMessage({type:"md_pb_inline_edit",sectionUid:sec.getAttribute("data-pb-section"),tagName:el.tagName.toLowerCase(),oldText:origText,newText:el.textContent,oldHtml:origHtml,newHtml:el.innerHTML,path:path},"*");' +
-			'origText=el.textContent;origHtml=el.innerHTML;' +
-			'}' +
-			'document.addEventListener("input",function(e){syncEdit(e.target);});' +
-			'document.addEventListener("focusout",function(e){' +
-			'var el=e.target;if(el.contentEditable!=="true")return;' +
-			'syncEdit(el);el.contentEditable="false";editing=null;origText="";origHtml="";' +
-			'});' +
-			'document.addEventListener("keydown",function(e){' +
-			'if(!editing)return;' +
-			'if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();editing.blur();}' +
-			'if(e.key==="Escape"){editing.innerHTML=startHtml;syncEdit(editing);editing.blur();}' +
-			'});' +
-			'})();'
-		);
+		scripts.push('(' + legacyPreviewText.toString() + ')(window);');
 
 		if (window.gtPbCanvasBridge && window.gtPbCanvasLayout) {
 			scripts.push(window.gtPbCanvasLayout.script());
@@ -889,7 +997,7 @@
 			if (!cssEl) return false;
 			var allCss = [];
 			state.sections.forEach(function(section) {
-				if (section.css && !section.collapsed) {
+				if (section.css && !section.collapsed && !section.sectionHidden) {
 					allCss.push(section.css);
 				}
 			});
@@ -910,8 +1018,10 @@
 		var structure = previewStructureSignature();
 		renderedStructure = null;
 
-		function applyPreview(preview, fallback) {
+		function applyPreview(preview, fallback, layout) {
 			if (!dom.previewFrame || requestId !== state.previewRequestId) return;
+			var theme = layout === 'theme';
+			var interactive = layout === 'interactive';
 			var scrollX = 0, scrollY = 0;
 			try {
 				scrollX = dom.previewFrame.contentWindow.scrollX;
@@ -921,10 +1031,16 @@
 			// the previous document's scripts in the new frame.
 			dom.previewFrame.onload = function() {
 				if (requestId !== state.previewRequestId) return;
+				if (interactive) {
+					if (canvasEditor) canvasEditor.invalidate();
+					return;
+				}
 				try {
 					var doc = dom.previewFrame.contentDocument;
+					if (!doc || doc.URL !== 'about:srcdoc') return;
 					previewDom.markSections(doc);
 					renderedStructure = structure;
+					if (theme) mountThemeCanvas(dom.previewFrame.contentWindow);
 					(preview.scripts || []).forEach(function(code) {
 						var script = doc.createElement('script');
 						script.textContent = code;
@@ -934,23 +1050,42 @@
 					dom.previewFrame.contentWindow.scrollTo(scrollX, scrollY);
 				} catch (error) {}
 			};
+			dom.previewFrame.setAttribute('sandbox', theme ? 'allow-same-origin' : interactive ? 'allow-scripts' : 'allow-scripts allow-same-origin');
 			dom.previewFrame.srcdoc = preview.html;
+		}
+
+		var sections = getApplyPayloadSections().map(function(section, index) {
+			section.collapsed = !!state.sections[index].collapsed;
+			return section;
+		});
+		if (state.previewLayout !== 'content' && config.themePreviewUrl) {
+			var layout = state.previewLayout;
+			requestThemeDocument(sections).then(function(html) {
+				if (requestId !== state.previewRequestId) return;
+				applyPreview({ html: html }, false, layout);
+				if (dom.previewStatus) dom.previewStatus.hidden = true;
+				if (dom.previewLabel) dom.previewLabel.textContent = layout === 'theme' ? 'Theme layout' : 'Theme interactions';
+			}).catch(function() {
+				if (requestId !== state.previewRequestId) return;
+				if (dom.previewStatus) dom.previewStatus.hidden = false;
+				if (dom.previewLabel) dom.previewLabel.textContent = 'Theme preview unavailable';
+			});
+			return;
 		}
 
 		if (!needsServerPreview()) {
 			applyPreview(buildPreviewDoc());
+			if (dom.previewStatus) dom.previewStatus.hidden = true;
+			if (dom.previewLabel) dom.previewLabel.textContent = 'Content preview';
 			return;
 		}
 
-		requestServerPreview(getApplyPayloadSections().map(function(section, index) {
-			section.collapsed = !!state.sections[index].collapsed;
-			return section;
-		}))
+		requestServerPreview(sections)
 			.then(function(renderedData) {
 				if (requestId !== state.previewRequestId || !dom.previewFrame) return;
 				applyPreview(buildPreviewDoc(renderedData));
 				if (dom.previewStatus) dom.previewStatus.hidden = true;
-				if (dom.previewLabel) dom.previewLabel.textContent = 'Live preview';
+				if (dom.previewLabel) dom.previewLabel.textContent = 'Content preview';
 			})
 			.catch(function() {
 				if (requestId !== state.previewRequestId || !dom.previewFrame) return;
@@ -1022,6 +1157,7 @@
 				button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
 			});
 		}
+		if (canvasEditor && canvasEditor.updateResponsive) canvasEditor.updateResponsive();
 	}
 
 
@@ -1064,7 +1200,7 @@
 
 		var total = state.sections.length;
 		var visible = state.sections.filter(function(section) {
-			return !section.collapsed;
+			return !section.collapsed && !section.sectionHidden;
 		}).length;
 		dom.statusCount.textContent = visible + '/' + total + ' sections';
 	}
@@ -1075,13 +1211,19 @@
 		}
 
 		var section = getCurrentSection();
-		if (isForeign(section)) {
+		if (isForeign(section) && !useNavigator) {
 			dom.activeSectionId.value = section.label || section.blockName || 'WordPress block';
 			dom.activeSectionClasses.textContent = 'Edit this content in Visual mode.';
 			return;
 		}
+		if (useNavigator && (isForeign(section) || isLinked(section))) {
+			var nativeRoot = isForeign(section) ? readRootTag(section.serialized) : null;
+			dom.activeSectionId.value = nativeRoot && nativeRoot.id || '';
+			dom.activeSectionClasses.textContent = isLinked(section) ? 'Managed by the library source.' : extractSectionMeta({content: section.serialized}, state.selectedIndex).classes.join(' ');
+			return;
+		}
 		var meta = extractSectionMeta(section, state.selectedIndex);
-		dom.activeSectionId.value = meta.id;
+		dom.activeSectionId.value = useNavigator ? ((readRootTag(section && section.content) || {}).id || '') : meta.id;
 		dom.activeSectionClasses.innerHTML = '';
 
 		if (!meta.classes.length) {
@@ -1143,7 +1285,7 @@
 
 		var foreign = isForeign(getCurrentSection());
 		dom.shell.classList.toggle('is-visual-mode', state.visualMode);
-		if (dom.addSectionButton) dom.addSectionButton.textContent = state.visualMode ? '+ Add code section' : '+ Add Section';
+		if (!useNavigator && dom.addSectionButton) dom.addSectionButton.textContent = state.visualMode ? '+ Add code section' : '+ Add Section';
 		if (dom.openVisualButton) { dom.openVisualButton.classList.toggle('is-active', state.visualMode); dom.openVisualButton.setAttribute('aria-pressed', state.visualMode ? 'true' : 'false'); }
 		dom.shell.classList.toggle('is-code-hidden', !state.showCode || foreign);
 		dom.shell.classList.toggle('is-preview-hidden', !state.showPreview);
@@ -1237,6 +1379,7 @@
 		form.set('post_slug', state.pageSlug || '');
 		form.set('removed_foreign', String(state.removedForeign || 0));
 		form.set('content_hash', config.contentHash || '');
+		if (config.metadataHash) form.set('metadata_hash', config.metadataHash);
 
 		return window.fetch(config.saveEndpoint, {
 			method: 'POST',
@@ -1280,6 +1423,7 @@
 				}
 
 				if (payload.data && payload.data.contentHash) config.contentHash = payload.data.contentHash;
+				if (payload.data && payload.data.metadataHash) config.metadataHash = payload.data.metadataHash;
 				savedDocument = documentFingerprint(payload.data && Array.isArray(payload.data.sections) ? payload.data.sections : sections,
 					payload.data && typeof payload.data.postTitle === 'string' ? payload.data.postTitle : submittedTitle,
 					payload.data && typeof payload.data.postSlug === 'string' ? payload.data.postSlug : submittedSlug, submittedTemplate);
@@ -1336,6 +1480,8 @@
 				blockId: normalized.blockId,
 				blockSlug: normalized.blockSlug,
 				respectConditions: normalized.respectConditions,
+				sectionHidden: normalized.sectionHidden || undefined,
+				localCopy: normalized.localCopy || undefined,
 				nativeContent: normalized.nativeContent || undefined,
 				content: normalized.content,
 				css: normalized.css,
@@ -1413,7 +1559,10 @@
 		return {
 			sections: JSON.parse(JSON.stringify(state.sections)),
 			selectedUid: (state.sections[state.selectedIndex] || {}).uid || '',
-			removedForeign: state.removedForeign
+			removedForeign: state.removedForeign,
+			visualMode: state.visualMode,
+			showCode: state.showCode,
+			showPreview: state.showPreview
 		};
 	}
 
@@ -1445,6 +1594,11 @@
 		if (canvasEditor) canvasEditor.clearSelection();
 		state.sections = snap.sections.map(normalizeSection);
 		state.removedForeign = snap.removedForeign || 0;
+		if (useNavigator) {
+			state.visualMode = snap.visualMode;
+			state.showCode = snap.showCode;
+			state.showPreview = snap.showPreview;
+		}
 		var idx = indexOfUid(snap.selectedUid);
 		state.selectedIndex = idx >= 0 ? idx : Math.min(state.selectedIndex, state.sections.length - 1);
 		if (state.selectedIndex < 0) state.selectedIndex = 0;
@@ -1507,7 +1661,7 @@
 		var snapshot=JSON.stringify(section),value=normalizeSection(section);delete value.rendered;
 		return clipboardWrite({kind:'section',section:value}).then(function(system){
 			if(cut){var now=indexOfUid(section.uid);if(!system){actionNotice('Copied within this editor. Allow clipboard access before cutting, so your section stays recoverable.');return false;}if(now<0 || JSON.stringify(state.sections[now])!==snapshot){actionNotice('Section copied. It changed before Cut finished, so it was kept.');return false;}deleteSection(now,true);}
-			actionNotice(cut?'Section cut. Paste to move it.':system?'Section copied.':'Copied within this editor.');return true;
+			actionNotice(cut ? 'Cut ' + getSectionDisplayName(section, index) + '. Paste to move it.' : 'Copied ' + getSectionDisplayName(section, index) + (system ? '.' : ' within this editor.'));return true;
 		}).catch(function(error){actionNotice(error.message);return false;});
 	}
 	function pasteSection(payload) {
@@ -1524,13 +1678,14 @@
 	function pasteWorkspace(text) {
 		return clipboardRead(text).then(function(payload){if(payload.kind==='section'){pasteSection(payload);actionNotice('Section pasted.');}else if(canvasEditor)canvasEditor.pasteClipboard(payload);}).catch(function(error){actionNotice(error.message);});
 	}
-	function convertSelectedSection() {
-		var source=getCurrentSection(),convert=window.gtPbCanvasConversion,api=window.wp && window.wp.blocks;if(!source || !convert || !api)return;
+	function convertSelectedSection(uid) {
+		var index = typeof uid === 'string' ? indexOfUid(uid) : state.selectedIndex;
+		var source=state.sections[index],convert=window.gtPbCanvasConversion,api=window.wp && window.wp.blocks;if(!source || !convert || !api)return;
 		try {
 			var next;
-			if(isForeign(source)){next=normalizeSection(Object.assign({},convert.visualToCode(api,source.serialized,document),{uid:source.uid,name:getSectionDisplayName(source,state.selectedIndex)}));}
+			if(isForeign(source)){next=normalizeSection(Object.assign({},convert.visualToCode(api,source.serialized,document),{uid:source.uid,name:getSectionDisplayName(source,index)}));}
 			else { if(config.canEditNativeBlocks===false)throw new Error('Use the WordPress editor to edit native blocks with your permissions.');var serialized=convert.codeToVisual(api,source,document),blocks=api.parse(serialized);next=normalizeSection({uid:source.uid,kind:'foreign',blockName:blocks[0].name,label:source.name||'Visual section',serialized:serialized}); }
-			pushHistory();if(isForeign(source))state.removedForeign++;state.sections[state.selectedIndex]=next;state.visualMode=isForeign(next);state.showCode=!state.visualMode;state.showPreview=true;if(canvasEditor)canvasEditor.clearSelection();renderAll();queueAutosave();actionNotice(isForeign(next)?'Converted to Visual. Original code that needs it stays in code blocks. Undo restores the section.':'Converted to Code. Keep the WordPress block comments to convert back with the same layout.');
+			pushHistory();if(isForeign(source))state.removedForeign++;state.selectedIndex=index;state.sections[index]=next;state.visualMode=isForeign(next);state.showCode=!state.visualMode;state.showPreview=true;if(canvasEditor)canvasEditor.clearSelection();renderAll();queueAutosave();actionNotice(isForeign(next)?'Converted to Visual. Original code that needs it stays in code blocks. Undo restores the section.':'Converted to Code. Keep the WordPress block comments to convert back with the same layout.');
 		}catch(error){actionNotice(error.message);}
 	}
 	function renderSectionActions() {
@@ -1583,9 +1738,9 @@
 		var section = state.sections[index];
 
 		// Cut already has a recoverable clipboard copy; Delete keeps its confirmation.
-		if (isForeign(section) && !clipboardCut) {
+		if ((isForeign(section) || useNavigator) && !clipboardCut) {
 			if (!window.confirm(
-				'Delete ' + (section.label || section.blockName || 'this block') + ' from the page?\n\n' +
+				(isLinked(section) ? 'Remove ' : 'Delete ') + getSectionDisplayName(section, index) + ' from this page?\n\n' +
 				'You can undo this in the current workspace.'
 			)) {
 				return;
@@ -1595,9 +1750,10 @@
 		pushHistory();
 		if (isForeign(section)) state.removedForeign += 1;
 		state.sections.splice(index, 1);
+		if (useNavigator) state.selectedIndex = index;
 
 		if (!state.sections.length) {
-			state.sections.push(createDefaultSection());
+			state.sections.push(normalizeSection({ placeholder: true }));
 		}
 
 		if (state.selectedIndex >= state.sections.length) {
@@ -1609,15 +1765,21 @@
 	}
 
 	function toggleCollapse(index) {
-		if (index < 0 || index >= state.sections.length) {
-			return;
+		var section = state.sections[index];
+		if (!section) return;
+		if (section.sectionHidden) {
+			pushHistory();
+			Object.assign(section, visibilityPatch(section));
+			renderAll();
+			queueAutosave();
+		} else {
+			section.collapsed = !section.collapsed;
+			renderAll();
 		}
-
-		state.sections[index].collapsed = !state.sections[index].collapsed;
-		renderAll();
 	}
 
-	function reorderSections(fromIndex, toIndex) {
+	function reorderSections(fromIndex, toIndex, selectMoved) {
+		if (navigatorPanel && navigatorPanel.filtered()) return;
 		if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) {
 			return;
 		}
@@ -1630,7 +1792,7 @@
 		var moved = state.sections.splice(fromIndex, 1)[0];
 		state.sections.splice(toIndex, 0, moved);
 
-		if (state.selectedIndex === fromIndex) {
+		if (selectMoved || state.selectedIndex === fromIndex) {
 			state.selectedIndex = toIndex;
 		} else if (fromIndex < state.selectedIndex && toIndex >= state.selectedIndex) {
 			state.selectedIndex -= 1;
@@ -1640,6 +1802,7 @@
 
 		renderAll();
 		queueAutosave();
+		if (navigatorPanel) navigatorPanel.announce('Moved ' + getSectionDisplayName(moved, toIndex) + ' to position ' + (toIndex + 1) + ' of ' + state.sections.length + '.');
 	}
 
 	function selectSection(index) {
@@ -1648,7 +1811,10 @@
 		}
 		selectSectionFromPreview(index);
 		if (canvasEditor && state.visualMode) canvasEditor.selectSectionRoot(state.sections[index].uid);
-		scrollPreviewToSection(index);
+		var section = state.sections[index];
+		if (!useNavigator || (!section.sectionHidden && (isForeign(section) || isLinked(section) || section.content.trim()))) {
+			scrollPreviewToSection(index);
+		}
 	}
 
 	/**
@@ -1659,13 +1825,21 @@
 	 * about to open. The panel and the code editors follow; the iframe is
 	 * already showing the right thing and is left untouched.
 	 */
-	function selectSectionFromPreview(index) {
+	function selectSectionFromPreview(index, fromCanvas) {
 		if ('number' !== typeof index || index < 0 || index >= state.sections.length) {
 			return;
 		}
 
-		var visual=isForeign(state.sections[index]) || !!state.sections[index].visualData,modeChanged=state.visualMode !== visual;
-		state.visualMode=visual;state.showCode=!visual;state.showPreview=true;
+		var section = state.sections[index];
+		var visual = (useNavigator && fromCanvas && state.visualMode) || isForeign(section) || !!section.visualData;
+		var modeChanged = state.visualMode !== visual || state.showCode === visual;
+		state.visualMode = visual;
+		state.showCode = !visual;
+		state.showPreview = true;
+		if (useNavigator && !visual && !section.content.trim()) {
+			if (section.css && !section.js) setRightPaneMode('css');
+			if (section.js && !section.css) setRightPaneMode('js');
+		}
 		if (state.selectedIndex === index && !modeChanged) {
 			return;
 		}
@@ -1692,7 +1866,7 @@
 			var target = state.sections[index];
 			var marker = target ? iframeDoc.querySelector('[data-pb-section="' + target.uid + '"]') : null;
 			if (marker) {
-				marker.scrollIntoView({ behavior: 'smooth', block: 'start' });
+				marker.scrollIntoView({ behavior: useNavigator ? 'instant' : 'smooth', block: useNavigator ? 'nearest' : 'start' });
 			}
 		} catch (error) {
 			// cross-origin or iframe not ready
@@ -1704,12 +1878,298 @@
 	// Rendering
 	// -------------------------------------------------------------------------
 
+	function isEmptyOutline() {
+		var only = state.sections[0];
+		return state.sections.length === 1 && only && only.placeholder && !isForeign(only) && !isLinked(only) &&
+			!only.phpExec && !only.format && !only.visualData && !only.nativeContent && !only.name &&
+			!only.sectionHidden && [only.content, only.css, only.js].every(function(value) { return !value.trim(); });
+	}
+
+	function insertOutlineSection(input, afterUid) {
+		var index = afterUid ? indexOfUid(afterUid) : state.selectedIndex;
+		if (afterUid && index < 0) {
+			if (navigatorPanel) navigatorPanel.announce('Choose a new insertion destination. The original section is no longer on the page.');
+			return '';
+		}
+		var empty = isEmptyOutline();
+		var section = normalizeSection(input);
+		pushHistory();
+		state.selectedIndex = empty ? 0 : index + 1;
+		state.sections.splice(state.selectedIndex, empty ? 1 : 0, section);
+		state.visualMode = isForeign(section);
+		state.showCode = !state.visualMode;
+		state.showPreview = true;
+		renderAll();
+		queueAutosave();
+		if (navigatorPanel) {
+			navigatorPanel.announce('Inserted ' + getSectionDisplayName(section, state.selectedIndex) + '.');
+			navigatorPanel.focusSelection();
+		}
+		return section.uid;
+	}
+
+	function openSectionPicker(event) {
+		if (!useNavigator || !canvasEditor || !canvasEditor.openPicker) {
+			addSection(state.selectedIndex);
+			return;
+		}
+		state.showPreview = true;
+		state.showSidebar = true;
+		updatePanelVisibility();
+		canvasEditor.openPicker(event && event.currentTarget || dom.addSectionButton);
+	}
+
+	function canEditOutlineNative(section) {
+		return config.canEditNativeBlocks !== false && config.canEditNativeBlocks !== '' &&
+			/^core\/(group|columns|column|heading|paragraph|buttons|button|image|video|audio|file)$/.test(section.blockName) &&
+			/^\s*<!--\s+wp:/.test(section.serialized);
+	}
+
+	// Replace just the opening block comment. The authored markup, inner
+	// blocks, classes, and anchors stay byte for byte as they were.
+	function updateNativeOutlineMetadata(section, changes) {
+		var opener = /^(\s*<!--\s+wp:[\w/-]+)(?:\s+(\{(?:(?!-->)[\s\S])*?\}))?(\s+\/?-->)/.exec(section.serialized);
+		if (!opener) throw new Error('The block metadata could not be read.');
+		var attrs = opener[2] ? JSON.parse(opener[2]) : {};
+		var metadata = Object.assign({}, attrs.metadata, changes);
+		Object.keys(metadata).forEach(function(key) { if (metadata[key] === undefined) delete metadata[key]; });
+		if (Object.keys(metadata).length) attrs.metadata = metadata;
+		else delete attrs.metadata;
+		var encoded = JSON.stringify(attrs).replace(/\\\\/g, '\\u005c').replace(/--/g, '\\u002d\\u002d')
+			.replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\\"/g, '\\u0022');
+		return opener[1] + (Object.keys(attrs).length ? ' ' + encoded : '') + opener[3] + section.serialized.slice(opener[0].length);
+	}
+
+	function renameOutlineSection(uid, title) {
+		var section = state.sections[indexOfUid(uid)];
+		if (!section) return;
+		var native = isForeign(section), serialized;
+		if (native) {
+			if (!canEditOutlineNative(section)) return;
+			try { serialized = updateNativeOutlineMetadata(section, { name: title }); }
+			catch (error) { navigatorPanel.announce('Could not rename this block. ' + error.message); return; }
+		}
+		pushHistory();
+		if (native) {
+			section.serialized = serialized;
+			section.authorLabel = title;
+			section.label = title;
+		} else {
+			section.name = title;
+		}
+		renderIndexList();
+		navigatorPanel.announce('Renamed section to ' + title + '.');
+		queueAutosave();
+	}
+
+	function visibilityPatch(section) {
+		var hidden = !section.sectionHidden;
+		if (!isForeign(section)) return { sectionHidden: hidden, collapsed: false };
+		return {
+			sectionHidden: hidden,
+			serialized: updateNativeOutlineMetadata(section, { gtPbbHidden: hidden || undefined })
+		};
+	}
+
+	function canHideOutlineSection(section) {
+		if (section.sectionHidden) return true;
+		if (isForeign(section)) return canEditOutlineNative(section);
+		if (isLinked(section) || section.phpExec || section.visualData) return false;
+		var conversion = window.gtPbCanvasConversion;
+		try {
+			if (!conversion || !conversion.assertIndependentHtml || /<\?|\[\/?[a-zA-Z][\w-]*(?:\s[^\]]*)?\s*\/?\]/.test(section.content)) return false;
+			conversion.assertIndependentHtml(section.content);
+			return true;
+		} catch (error) { return false; }
+	}
+
+	function outlineActions(uid, summary) {
+		var index = indexOfUid(uid);
+		var section = state.sections[index];
+		if (!section) return [];
+		var native = isForeign(section), linked = isLinked(section), canEdit = !native || canEditOutlineNative(section);
+		var actions = [];
+		function add(label, run) {
+			actions.push({ label: label, run: function() { var at = indexOfUid(uid); if (at >= 0) run(at); } });
+		}
+		if (canEdit) {
+			actions.push({ label: 'Rename section', rename: true });
+			add('Duplicate section', function(at) {
+				duplicateSection(at);
+				navigatorPanel.announce('Duplicated ' + summary.title + '.');
+			});
+		}
+		if (!navigatorPanel.filtered()) {
+			if (index > 0) add('Move up', function(at) { reorderSections(at, at - 1, true); });
+			if (index < state.sections.length - 1) add('Move down', function(at) { reorderSections(at, at + 1, true); });
+		}
+		add('Copy section', function() { copySection(false, uid); });
+		add('Cut section', function() { copySection(true, uid); });
+		if (canHideOutlineSection(section)) add(section.sectionHidden ? 'Show on page' : 'Hide from page', function(at) {
+			try {
+				var patch = visibilityPatch(state.sections[at]);
+				pushHistory();
+				Object.assign(state.sections[at], patch);
+				renderAll();
+				queueAutosave();
+				navigatorPanel.announce((patch.sectionHidden ? 'Hidden ' : 'Showing ') + summary.title + '. Undo is available.');
+			} catch (error) { navigatorPanel.announce(error.message); }
+		});
+		if (canEdit && !linked && !section.sectionHidden && !section.phpExec && !section.visualData &&
+			config.canEditNativeBlocks !== false && config.canEditNativeBlocks !== '') {
+			add(native ? 'Convert to Code…' : 'Convert to Visual…', function() {
+				if (!window.confirm('Convert ' + summary.title + ' to ' + (native ? 'Code' : 'Visual') +
+					'? The section markup may change. You can undo conversion before leaving this workspace.')) return;
+				convertSelectedSection(uid);
+			});
+		}
+		actions.push({ separator: true });
+		actions.push({ label: linked ? 'Remove from this page' : 'Delete section', danger: true, run: function() {
+			deleteSection(indexOfUid(uid));
+		} });
+		return actions;
+	}
+
+	function setupSectionsNavigator() {
+		dom.shell.classList.add('has-sections-navigator');
+		var codeOptions = dom.bottom.querySelector('.md-pb-options');
+		var settings = document.createElement('details');
+		settings.className = 'md-pb-section-settings';
+		var summary = document.createElement('summary');
+		summary.className = 'md-pb-chrome-icon';
+		summary.innerHTML = icon('settings');
+		summary.setAttribute('aria-label', 'Section settings');
+		summary.title = 'Section settings';
+		codeOptions.before(settings);
+		settings.append(summary, codeOptions);
+		var meta = dom.shell.querySelector('.md-pb-meta');
+		meta.querySelector('.md-pb-meta-title').textContent = 'HTML ID';
+		dom.activeSectionId.setAttribute('aria-label', 'HTML ID');
+		var cssClasses = document.createElement('div');
+		cssClasses.className = 'md-pb-meta-title';
+		cssClasses.textContent = 'CSS classes';
+		dom.activeSectionClasses.before(cssClasses);
+		navigatorPanel = window.gtPbSectionsNavigator.mount({
+			list: dom.indexList, count: dom.sectionCount, tools: dom.sectionTools,
+			inspector: dom.canvasInspector, meta: meta, addButton: dom.addSectionButton,
+			userId: config.userId, icon: icon, isEmpty: isEmptyOutline, add: openSectionPicker,
+			sections: function() { return state.sections; },
+			activeUid: function() { return (getCurrentSection() || {}).uid; },
+			select: function(uid) { selectSection(indexOfUid(uid)); },
+			rename: renameOutlineSection, actions: outlineActions
+		});
+	}
+
+	function setupCompactToolbar() {
+		var topbar = dom.shell.querySelector('.md-pb-topbar');
+		var actions = topbar.querySelector('.md-pb-topbar-actions');
+		var right = topbar.querySelector('.md-pb-topbar-right');
+		var toolbar = dom.canvasWrap.querySelector('.md-pb-canvas-toolbar');
+		var brand = topbar.querySelector('.md-pb-brand');
+		brand.innerHTML = icon('stack-2');
+		brand.title = 'Page Blocks';
+
+		var utilityGroup = document.createElement('div');
+		utilityGroup.className = 'md-pb-topbar-utilities';
+		utilityGroup.id = 'md-pb-topbar-utilities';
+		[
+			[dom.toggleSectionsButton, 'layout-sidebar', 'Sections'],
+			[dom.openVisualButton, 'layout', 'Visual'],
+			[dom.toggleCodeButton, 'code', 'Code'],
+			[dom.togglePreviewButton, 'eye', 'Canvas'],
+			[dom.libraryButton, 'books', 'Library'],
+			[dom.previewFrontendButton, 'external-link', 'Preview page'],
+			[dom.cancelButton, 'x', 'Close']
+		].forEach(function(control) {
+			if (!control[0]) return;
+			control[0].classList.add('md-pb-chrome-icon');
+			control[0].innerHTML = icon(control[1]);
+			control[0].title = control[2];
+			control[0].setAttribute('aria-label', control[2]);
+		});
+		[
+			[dom.toggleAiButton, 'sparkles', 'AI Assistant'],
+			[dom.performanceButton, 'gauge', 'Performance'],
+			[dom.pageSettingsButton, 'settings', 'Page settings'],
+			[dom.shortcutsButton, 'keyboard', 'Keyboard shortcuts']
+		].forEach(function(control) {
+			control[0].classList.add('md-pb-chrome-icon');
+			control[0].innerHTML = icon(control[1]);
+			var caption = document.createElement('span');
+			caption.className = 'md-pb-utility-caption';
+			caption.textContent = control[2];
+			control[0].appendChild(caption);
+			control[0].title = control[2];
+			control[0].setAttribute('aria-label', control[2]);
+			utilityGroup.appendChild(control[0]);
+		});
+
+		var more = document.createElement('button');
+		more.type = 'button';
+		more.className = 'md-pb-chrome-icon md-pb-topbar-more';
+		more.innerHTML = icon('dots');
+		more.title = 'More tools';
+		more.setAttribute('aria-label', more.title);
+		more.setAttribute('aria-controls', utilityGroup.id);
+		more.setAttribute('aria-expanded', 'false');
+		function closeTools(restoreFocus) {
+			if (more.getAttribute('aria-expanded') !== 'true') return;
+			more.setAttribute('aria-expanded', 'false');
+			if (restoreFocus) more.focus();
+		}
+		more.addEventListener('click', function() {
+			var open = more.getAttribute('aria-expanded') === 'true';
+			more.setAttribute('aria-expanded', String(!open));
+		});
+		right.addEventListener('keydown', function(event) {
+			if (event.key !== 'Escape' || more.getAttribute('aria-expanded') !== 'true') return;
+			event.stopPropagation();
+			closeTools(true);
+		});
+		utilityGroup.addEventListener('click', function() { closeTools(true); }, true);
+		document.addEventListener('pointerdown', function(event) {
+			if (!right.contains(event.target)) closeTools(false);
+		});
+		window.addEventListener('resize', function() { closeTools(false); });
+
+		right.append(more, utilityGroup);
+		actions.prepend(dom.previewFrontendButton);
+		actions.appendChild(dom.cancelButton);
+		topbar.querySelector('.md-pb-topbar-left').appendChild(dom.addSectionButton);
+		topbar.appendChild(actions);
+		topbar.insertBefore(toolbar, right);
+
+		if (dom.previewLayout) {
+			var label = document.createElement('label');
+			label.className = 'md-pb-chrome-select md-pb-layout-select';
+			label.title = 'Preview layout';
+			label.innerHTML = icon('world');
+			dom.previewLayout.before(label);
+			label.appendChild(dom.previewLayout);
+			dom.previewLayout.options[0].textContent = 'Theme';
+			dom.previewLayout.options[1].textContent = 'Interactive';
+			dom.previewLayout.options[2].textContent = 'Content only';
+			function updateLayoutIcon() {
+				var mode = dom.previewLayout.value;
+				label.firstElementChild.dataset.icon = mode === 'interactive' ? 'eye' : mode === 'content' ? 'code' : 'world';
+			}
+			dom.previewLayout.addEventListener('change', updateLayoutIcon);
+			updateLayoutIcon();
+		}
+	}
+
 	function renderIndexList() {
 		renderSectionActions();
 		if (!dom.indexList) {
 			return;
 		}
 
+		if (navigatorPanel) {
+			navigatorPanel.render(false);
+			updateStatusBar();
+			renderActiveSectionMeta();
+			return;
+		}
 		var previousScrollTop = dom.indexList.scrollTop;
 		dom.indexList.innerHTML = '';
 
@@ -1723,7 +2183,7 @@
 				item.classList.add('is-selected');
 			}
 
-			if (section.collapsed) {
+			if (section.collapsed || section.sectionHidden) {
 				item.classList.add('is-collapsed');
 			}
 
@@ -1779,7 +2239,7 @@
 
 			var grip = document.createElement('span');
 			grip.className = 'md-pb-index-grip';
-			grip.innerHTML = '<svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor"><circle cx="2" cy="2" r="1.2"/><circle cx="6" cy="2" r="1.2"/><circle cx="2" cy="7" r="1.2"/><circle cx="6" cy="7" r="1.2"/><circle cx="2" cy="12" r="1.2"/><circle cx="6" cy="12" r="1.2"/></svg>';
+			grip.innerHTML = icon('grip-vertical');
 			grip.setAttribute('aria-hidden', 'true');
 
 			var actions = document.createElement('div');
@@ -1788,17 +2248,15 @@
 			var collapse = document.createElement('button');
 			collapse.type = 'button';
 			collapse.className = 'md-pb-icon-btn';
-			collapse.innerHTML = section.collapsed
-				? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/><line x1="2" y1="2" x2="22" y2="22"/></svg>'
-				: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
-			collapse.title = section.collapsed ? 'Show section' : 'Hide section';
+			collapse.innerHTML = icon(section.collapsed ? 'eye-off' : 'eye');
+			collapse.title = section.sectionHidden ? 'Show on page' : section.collapsed ? 'Show section' : 'Hide section';
 			collapse.setAttribute('data-action', 'collapse');
 			collapse.setAttribute('data-index', String(index));
 
 			var duplicate = document.createElement('button');
 			duplicate.type = 'button';
 			duplicate.className = 'md-pb-icon-btn';
-			duplicate.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>';
+			duplicate.innerHTML = icon('copy');
 			duplicate.title = 'Duplicate section';
 			duplicate.setAttribute('data-action', 'duplicate');
 			duplicate.setAttribute('data-index', String(index));
@@ -1806,7 +2264,7 @@
 			var remove = document.createElement('button');
 			remove.type = 'button';
 			remove.className = 'md-pb-icon-btn';
-			remove.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>';
+			remove.innerHTML = icon('trash');
 			remove.title = 'Delete section';
 			remove.setAttribute('data-action', 'delete');
 			remove.setAttribute('data-index', String(index));
@@ -1826,6 +2284,7 @@
 				// that it has to stay on the page. Removing it is a decision
 				// about the page, which is what this panel is for.
 				remove.title = 'Delete this block from the page';
+				if (section.sectionHidden) actions.appendChild(collapse);
 				actions.appendChild(remove);
 			} else {
 				if (isLinked(section)) {
@@ -1895,6 +2354,10 @@
 		}
 		state.syncingEditors = false;
 
+		if (useNavigator) {
+			var title = dom.bottom.querySelector('.md-pb-bottom-title');
+			title.textContent = 'Code · ' + getSectionDisplayName(section, state.selectedIndex);
+		}
 		dom.jsLocation.value = section.jsLocation;
 		dom.format.checked = !!section.format;
 		dom.phpExec.checked = !!section.phpExec;
@@ -1928,7 +2391,7 @@
 				' is not a Page Block. It stays exactly as it is and keeps its ' +
 				'place on the page — edit it in the WordPress editor.';
 		} else if (linked) {
-			reason = 'This section renders Page Blocks library block #' + section.blockId +
+			reason = useNavigator ? 'This section follows ' + (section.sourceName || 'a library item') + '. Detach a copy to edit its code here.' : 'This section renders Page Blocks library block #' + section.blockId +
 				'. Edit it in the library, or detach a copy to edit it here.';
 		}
 
@@ -1992,7 +2455,7 @@
 			existing.remove();
 		}
 
-		if (!isLinked(section)) {
+		if (!isLinked(section) || !(section.sourceId ?? section.blockId)) {
 			return;
 		}
 
@@ -2001,7 +2464,7 @@
 
 		var text = document.createElement('span');
 		text.className = 'md-pb-detach-text';
-		text.textContent = 'Renders library block #' + section.blockId + '.';
+		text.textContent = useNavigator ? 'Linked to ' + (section.sourceName || 'a library item') + '.' : 'Renders library block #' + section.blockId + '.';
 
 		var button = document.createElement('button');
 		button.type = 'button';
@@ -2009,7 +2472,7 @@
 		// has, so this button was falling through to the browser's — and the
 		// theme's — default and looked like nothing else in the builder.
 		button.className = 'md-pb-button md-pb-detach-btn';
-		button.innerHTML = UNLINK_ICON + '<span class="md-pb-detach-btn-label">Detach a copy</span>';
+		button.innerHTML = icon('unlink') + '<span class="md-pb-detach-btn-label">Detach a copy</span>';
 		button.title = 'Copy the library code into this section. The library block is not changed.';
 
 		var buttonLabel = button.querySelector('.md-pb-detach-btn-label');
@@ -2036,13 +2499,15 @@
 			button.disabled = true;
 			buttonLabel.textContent = 'Detaching…';
 
-			window.fetch(cfg.restUrl.replace(/\/$/, '') + '/blocks/' + current.blockId, {
+			window.fetch(cfg.restUrl.replace(/\/$/, '') + '/blocks/' + (current.sourceId ?? current.blockId), {
 				credentials: 'same-origin',
 				headers: { 'X-WP-Nonce': cfg.restNonce || '' }
 			}).then(function(res) {
 				if (!res.ok) { throw new Error('HTTP ' + res.status); }
 				return res.json();
 			}).then(function(row) {
+				if (!state.sections.includes(current)) return;
+				if (useNavigator) pushHistory();
 				current.content = typeof row.content === 'string' ? row.content : '';
 				current.css = typeof row.css === 'string' ? row.css : '';
 				current.js = typeof row.js === 'string' ? row.js : '';
@@ -2051,6 +2516,8 @@
 				current.format = !!row.format;
 				current.phpExec = !!row.php_exec;
 				current.blockId = 0;
+				current.blockSlug = '';
+				current.localCopy = true;
 
 				renderIndexList();
 				renderCurrentSectionToEditors();
@@ -2087,14 +2554,13 @@
 		renderIndexList();
 		renderCurrentSectionToEditors();
 		refreshCodeEditors();
+		if (navigatorPanel) navigatorPanel.reveal();
 		queuePreviewRender(0, true); // force full render on structural changes
 	}
 
 	function ensureSelectedIndexVisible() {
-		if (!dom.indexList) {
-			return;
-		}
-
+		if (!dom.indexList) return;
+		if (navigatorPanel) { navigatorPanel.reveal(); return; }
 		window.requestAnimationFrame(function() {
 			var item = dom.indexList.querySelector('.md-pb-index-item[data-index="' + String(state.selectedIndex) + '"]');
 			if (item && typeof item.scrollIntoView === 'function') {
@@ -2123,7 +2589,7 @@
 	// Bottom Panel Resize
 	// -------------------------------------------------------------------------
 
-	function setBottomHeight(value) {
+	function setBottomHeight(value, preserve) {
 		if (!dom.shell) {
 			return;
 		}
@@ -2133,7 +2599,7 @@
 		var maxBottom = Math.max(minBottom, viewportHeight - 210);
 		var clamped = Math.min(maxBottom, Math.max(minBottom, Math.round(value)));
 
-		state.bottomHeight = clamped;
+		if (!preserve) state.bottomHeight = clamped;
 		dom.shell.style.setProperty('--pb-bottom-height', clamped + 'px');
 		refreshCodeEditors();
 	}
@@ -3422,8 +3888,8 @@
 				'</div>' +
 				'<div class="md-pb-topbar-right">' +
 					'<button type="button" class="md-pb-button" data-role="performance">Performance</button>' +
-					(config.libraryEnabled && config.restUrl ? '<button type="button" class="md-pb-button" data-role="library" title="Section library">\u2261 Library</button>' : '') +
-					'<button type="button" class="md-pb-button" data-role="page-settings" title="Page settings, template, import and export">' + GEAR_ICON + 'Page Settings</button>' +
+					(config.libraryEnabled && config.restUrl ? '<button type="button" class="md-pb-button" data-role="library" title="Section library">' + icon('books') + 'Library</button>' : '') +
+					'<button type="button" class="md-pb-button" data-role="page-settings" title="Page settings, template, import and export">' + icon('settings') + 'Page Settings</button>' +
 					'<button type="button" class="md-pb-button" data-role="shortcuts" title="Keyboard shortcuts">?</button>' +
 					'<button type="button" class="md-pb-button" data-role="cancel">Close</button>' +
 				'</div>' +
@@ -3440,18 +3906,20 @@
 					'<div class="md-pb-ai-model-row">' +
 						'<select class="md-pb-ai-model-select" data-role="ai-model-select"></select>' +
 						'<button type="button" class="md-pb-ai-page-btn" data-role="ai-include-page" aria-pressed="false" ' +
-							'title="Send every section\u2019s HTML, CSS and JS with the prompt">' + PAGE_ICON + 'Whole page</button>' +
+							'title="Send every section\u2019s HTML, CSS and JS with the prompt">' + icon('stack-2') + 'Whole page</button>' +
 						'<span class="md-pb-ai-selection-badge" data-role="ai-selection-badge" style="display:none">Selection</span>' +
 					'</div>' +
 					'<div class="md-pb-ai-messages" data-role="ai-messages"></div>' +
 					'<div class="md-pb-ai-input-area">' +
 						'<textarea class="md-pb-ai-input" data-role="ai-input" placeholder="Describe what to build or change..." rows="2" spellcheck="false"></textarea>' +
-						'<button type="button" class="md-pb-ai-send-btn" data-role="ai-generate" title="Send (Enter)" aria-label="Send">' + SEND_ICON + '</button>' +
+						'<button type="button" class="md-pb-ai-send-btn" data-role="ai-generate" title="Send (Enter)" aria-label="Send">' + icon('send') + '</button>' +
 					'</div>' +
 				'</aside>' +
 				'<div class="md-pb-canvas-wrap">' +
 					'<div class="md-pb-canvas-toolbar">' +
-						'<span>Preview</span>' +
+						(config.themePreviewUrl ? '<select data-role="preview-layout" aria-label="Preview layout">' +
+							'<option value="theme">Theme layout</option><option value="interactive">Theme interactions</option>' +
+							'<option value="content">Content only</option></select>' : '<span>Preview</span>') +
 						'<div class="md-pb-viewport-controls">' +
 							'<button type="button" class="md-pb-viewport-btn is-active" data-role="viewport-button" data-viewport="desktop" aria-pressed="true">Desktop</button>' +
 							'<button type="button" class="md-pb-viewport-btn" data-role="viewport-button" data-viewport="992" aria-pressed="false">992</button>' +
@@ -3473,7 +3941,7 @@
 					'<ul class="md-pb-index-list" data-role="index-list"></ul>' +
 					'<div class="md-pb-section-tools" data-role="section-tools" aria-label="Selected section actions"><button type="button" data-role="copy-section" title="Copy section" aria-label="Copy section">Copy</button><button type="button" data-role="cut-section" title="Cut section" aria-label="Cut section">Cut</button><button type="button" data-role="paste-section" title="Paste" aria-label="Paste">Paste</button><button type="button" data-role="convert-section">Convert to Visual</button></div>' +
 					'<div class="pb-canvas-inspector-mount" data-role="canvas-inspector"></div>' +
-					'<button type="button" class="md-pb-add-section-btn" data-role="add-section">+ Add Section</button>' +
+					'<button type="button" class="md-pb-add-section-btn" data-role="add-section">' + icon('plus') + 'Add Section</button>' +
 					'<div class="md-pb-meta">' +
 						'<div class="md-pb-meta-title">Active Section</div>' +
 						'<input type="text" class="md-pb-meta-id" data-role="active-section-id" readonly>' +
@@ -3554,6 +4022,7 @@
 		dom.previewFrame = shell.querySelector('.md-pb-preview-frame');
 		['html','css','js'].forEach(function(key) { var textarea=shell.querySelector('[data-role="textarea-' + key + '"]'); if (textarea) textarea.setAttribute('aria-label',key.toUpperCase() + ' source'); });
 		dom.previewStatus = shell.querySelector('[data-role="preview-status"]'); dom.previewLabel = shell.querySelector('[data-role="preview-label"]');
+		dom.previewLayout = shell.querySelector('[data-role="preview-layout"]');
 		dom.canvasWrap = shell.querySelector('.md-pb-canvas-wrap');
 		dom.canvasInspector = shell.querySelector('[data-role="canvas-inspector"]');
 		dom.sectionTools = shell.querySelector('[data-role="section-tools"]');
@@ -3607,7 +4076,7 @@
 		if (config.icons) {
 			[['open-visual','layout','Visual'],['toggle-code','code','Code'],['toggle-sections','layout-sidebar','Sections'],['toggle-preview','eye','Preview'],['page-settings','settings','Page settings'],['cancel','x','Close']].forEach(function(item) {
 				var control = shell.querySelector('[data-role="' + item[0] + '"]');
-				if (control) { control.innerHTML = (config.icons[item[1]] || '') + '<span>' + item[2] + '</span>'; control.setAttribute('aria-label', item[2]); }
+				if (control) { control.innerHTML = icon(item[1]) + '<span>' + item[2] + '</span>'; control.setAttribute('aria-label', item[2]); }
 			});
 		}
 		populateAiModelSelect();
@@ -3767,7 +4236,7 @@
 		}
 
 		list.addEventListener('pointerdown', function(event) {
-			if (0 !== event.button) {
+			if (0 !== event.button || (navigatorPanel && navigatorPanel.filtered())) {
 				return;
 			}
 
@@ -3926,13 +4395,20 @@
 		}
 
 		window.addEventListener('resize', function() {
-			setBottomHeight(state.bottomHeight);
+			setBottomHeight(state.bottomHeight, useNavigator);
 			applyPreviewViewport();
 		});
 	}
 
 	function setupEvents() {
 		shellPreviewRetry();
+		if (dom.previewLayout) {
+			dom.previewLayout.addEventListener('change', function() {
+				state.previewLayout = dom.previewLayout.value;
+				state.previewRequestId++;
+				queuePreviewRender(0, true);
+			});
+		}
 		dom.openVisualButton.addEventListener('click', function() {
 			state.visualMode = true; state.showCode = false; state.showPreview = true; state.showSidebar = true;
 			updatePanelVisibility(); if (canvasEditor) canvasEditor.render(); queuePreviewRender(0, true);
@@ -3940,9 +4416,7 @@
 		dom.performanceButton.addEventListener('click', function() {
 			if (window.gtPbPerformance) window.gtPbPerformance.open({ endpoint: config.saveEndpoint, postId: config.postId, nonce: config.saveNonce }, getApplyPayloadSections(), dom.performanceButton);
 		});
-		dom.addSectionButton.addEventListener('click', function() {
-			addSection(state.selectedIndex);
-		});
+		dom.addSectionButton.addEventListener('click', openSectionPicker);
 
 		bindButtonActivation(dom.cancelButton, activateCancel);
 		bindButtonActivation(dom.applyButton, activateApply);
@@ -4172,7 +4646,7 @@
 
 			if (isMeta && key === 'n') {
 				event.preventDefault();
-				addSection(state.selectedIndex);
+				openSectionPicker();
 				return;
 			}
 
@@ -4222,6 +4696,7 @@
 
 		// Section list click delegation
 		dom.indexList.addEventListener('click', function(event) {
+			if (useNavigator) return;
 			var target = event.target;
 			if (!(target instanceof HTMLElement) && !(target instanceof SVGElement)) {
 				return;
@@ -4262,6 +4737,18 @@
 
 		// Arrow key navigation in section list
 		dom.indexList.addEventListener('keydown', function(event) {
+			if (useNavigator) {
+				if (event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp','ArrowDown','Home','End'].includes(event.key)) return;
+				var rows = Array.from(dom.indexList.querySelectorAll('[data-action="select"]'));
+				var current = rows.indexOf(event.target);
+				if (current < 0) return;
+				var next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+					: Math.min(rows.length - 1, Math.max(0, current + (event.key === 'ArrowUp' ? -1 : 1)));
+				event.preventDefault();
+				rows[next].click();
+				navigatorPanel.focusSelection();
+				return;
+			}
 			var item = event.target;
 			if (!(item instanceof HTMLElement)) {
 				return;
@@ -4396,7 +4883,18 @@
 			'<style>' + css + '</style></head><body>' + template.innerHTML + '</body></html>';
 	}
 
-	function showLibraryDialog() {
+	function searchLibraryItems(query, signal) {
+		var endpoint = String(config.restUrl || '').replace(/\/$/, '') + '/blocks';
+		var params = new window.URLSearchParams({ status: 'publish', context: 'summary', per_page: '5', search: query });
+		return window.fetch(endpoint + '?' + params, {
+			credentials: 'same-origin', headers: { 'X-WP-Nonce': config.restNonce || '' }, signal: signal
+		}).then(function(response) {
+			if (!response.ok) return [];
+			return response.json().then(function(items) { return Array.isArray(items) ? items : []; });
+		});
+	}
+
+	function showLibraryDialog(targetUid, initialQuery, initialItemId) {
 		var existing = document.getElementById('md-pb-library-overlay');
 		if (existing) {
 			existing.querySelector('[data-library-close]').click();
@@ -4404,8 +4902,9 @@
 		}
 
 		var opener = document.activeElement;
-		var anchor = getCurrentSection();
+		var anchor = targetUid ? state.sections[indexOfUid(targetUid)] : getCurrentSection();
 		var anchorUid = anchor && anchor.uid;
+		var starters = window.gtPbSectionStarters;
 		var overlay = document.createElement('div');
 		overlay.id = 'md-pb-library-overlay';
 		overlay.className = 'md-pb-modal-overlay';
@@ -4413,13 +4912,18 @@
 			'<div class="md-pb-modal-header"><div><h2 id="pb-library-title" class="md-pb-modal-title">Section library</h2>' +
 			'<p class="pb-library-caption">Choose a section, preview it, then add it to your page.</p></div>' +
 			'<button type="button" class="md-pb-icon-btn" data-library-close aria-label="Close section library" title="Close">&times;</button></div>' +
+			(starters ? '<div class="gt-pbb-library-tabs" role="tablist" aria-label="Section library">' +
+				'<button type="button" class="gt-pbb-library-tab" id="pb-library-saved-tab" role="tab" aria-selected="true" aria-controls="pb-library-saved">' + icon('books') + 'Saved Sections</button>' +
+				'<button type="button" class="gt-pbb-library-tab" id="pb-library-starters-tab" role="tab" aria-selected="false" aria-controls="pb-library-starters" tabindex="-1">' + icon('layout') + 'Starter Sections</button></div>' : '') +
+			'<div class="pb-library-panel" id="pb-library-saved"' + (starters ? ' role="tabpanel" aria-labelledby="pb-library-saved-tab"' : '') + '>' +
 			'<div class="pb-library-toolbar"><label class="pb-library-search"><span class="pb-library-sr-only">Search library</span>' +
 			'<input type="search" placeholder="Search sections…" autocomplete="off" data-library-search></label>' +
 			'<label><span class="pb-library-sr-only">Sort library</span><select data-library-sort><option value="updated_at">Recently updated</option><option value="title">Name A–Z</option></select></label></div>' +
 			'<div class="pb-library-workspace"><div class="pb-library-browser"><p class="pb-library-status" role="status" aria-live="polite" data-library-status></p>' +
 			'<div class="pb-library-list" data-library-list aria-label="Library sections"></div>' +
 			'<div class="pb-library-pagination"><button type="button" class="md-pb-button" data-library-prev>Previous</button><span data-library-page></span><button type="button" class="md-pb-button" data-library-next>Next</button></div></div>' +
-			'<div class="pb-library-detail" data-library-detail aria-live="polite"></div></div>' +
+			'<div class="pb-library-detail" data-library-detail aria-live="polite"></div></div></div>' +
+			(starters ? '<div class="pb-library-panel" id="pb-library-starters" role="tabpanel" aria-labelledby="pb-library-starters-tab" hidden><div data-library-starters></div></div>' : '') +
 			'<div class="pb-library-footer"><div class="pb-library-save"><button type="button" class="md-pb-button" data-library-save-toggle aria-expanded="false">Save this section…</button>' +
 			'<form data-library-save-form hidden><label><span class="pb-library-sr-only">Section name</span><input name="title" placeholder="Section name" aria-label="Section name" required maxlength="200"></label>' +
 			'<button type="submit" class="md-pb-button">Save to library</button></form><span role="status" data-library-save-status></span></div>' +
@@ -4457,7 +4961,9 @@
 			event.stopPropagation();
 			if (event.key === 'Escape') { event.preventDefault(); closeLibrary(); return; }
 			if (event.key !== 'Tab') return;
-			var controls = Array.prototype.filter.call(overlay.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href],summary'), function(node) { return !node.closest('[hidden]'); });
+			var controls = Array.prototype.filter.call(overlay.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href],summary'), function(node) {
+				return node.tabIndex >= 0 && !node.closest('[hidden]');
+			});
 			var first = controls[0], last = controls[controls.length - 1];
 			if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
 			else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -4482,6 +4988,13 @@
 		}
 		function insertSection(section) {
 			if (!active || inserted) return;
+			if (useNavigator) {
+				if (anchorUid && indexOfUid(anchorUid) < 0) { navigatorPanel.announce('The destination no longer exists. Choose a section and reopen the library.'); return; }
+				inserted = true;
+				closeLibrary();
+				insertOutlineSection(section, anchorUid);
+				return;
+			}
 			inserted = true;
 			var anchorIndex = indexOfUid(anchorUid);
 			var insertIndex = anchorIndex < 0 ? Math.min(state.selectedIndex + 1, state.sections.length) : anchorIndex + 1;
@@ -4493,6 +5006,47 @@
 			queuePreviewRender(0, true);
 			queueAutosave();
 			closeLibrary();
+		}
+		if (starters) {
+			var picker = overlay.querySelector('[data-library-starters]');
+			var tabs = Array.from(overlay.querySelectorAll('[role="tab"]'));
+			var panels = tabs.map(function(tab) { return overlay.querySelector('#' + tab.getAttribute('aria-controls')); });
+			var saveControls = overlay.querySelector('.pb-library-save');
+			var mounted = false;
+			var starterOptions = {
+				getSources: function() {
+					var frameDoc = dom.previewFrame && dom.previewFrame.contentDocument;
+					var visibleClasses = frameDoc ? Array.from(frameDoc.querySelectorAll('[class]'), function(node) {
+						return node.getAttribute('class') || '';
+					}).join(' ') : '';
+					return state.sections.concat({ className: visibleClasses });
+				},
+				knownClasses: config.cssClasses,
+				onInsert: insertSection
+			};
+			function selectTab(index) {
+				tabs.forEach(function(tab, tabIndex) {
+					var selected = index === tabIndex;
+					tab.setAttribute('aria-selected', String(selected));
+					tab.tabIndex = selected ? 0 : -1;
+					panels[tabIndex].hidden = !selected;
+				});
+				saveControls.hidden = index === 1;
+				if (index === 1 && !mounted) {
+					starters.mount(picker, starterOptions);
+					mounted = true;
+				}
+			}
+			tabs.forEach(function(tab, index) {
+				tab.addEventListener('click', function() { selectTab(index); });
+				tab.addEventListener('keydown', function(event) {
+					if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+					event.preventDefault();
+					var nextTab = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : 1 - index;
+					selectTab(nextTab);
+					tabs[nextTab].focus();
+				});
+			});
 		}
 		function renderDetail(item) {
 			detail.innerHTML = '<div class="pb-library-detail-heading"><h3></h3><p class="pb-library-caption" data-library-description></p></div>' +
@@ -4518,10 +5072,10 @@
 				detail.insertBefore(rules, detail.querySelector('.pb-library-insert'));
 			}
 			detail.querySelector('[data-library-link]').addEventListener('click', function() {
-				insertSection({ blockId: item.id, blockSlug: item.slug || '', name: item.title || '' });
+				insertSection({ blockId: item.id, blockSlug: item.slug || '', name: item.title || '', sourceName: item.title || '', sourceId: Number(item.id) });
 			});
 			detail.querySelector('[data-library-copy]').addEventListener('click', function() {
-				insertSection({ name: item.title || '', content: item.content || '', css: item.css || '', js: item.js || '', jsLocation: item.js_location || 'footer', output: item.output || 'inline', format: !!item.format, phpExec: !!item.php_exec });
+				insertSection({ localCopy: true, name: item.title || '', content: item.content || '', css: item.css || '', js: item.js || '', jsLocation: item.js_location || 'footer', output: item.output || 'inline', format: !!item.format, phpExec: !!item.php_exec });
 			});
 		}
 		function selectItem(item) {
@@ -4568,7 +5122,11 @@
 					button.title = item.slug || item.title || 'Untitled section';
 					button.addEventListener('click', function() { selectItem(item); }); list.appendChild(button);
 				});
-				if (items.length) selectItem(items[0]);
+				if (items.length) {
+					var requested = items.find(function(item) { return Number(item.id) === Number(initialItemId); });
+					initialItemId = null;
+					selectItem(requested || items[0]);
+				}
 			}).catch(function(error) {
 				if (!active || requestId !== listRequest) return;
 				list.removeAttribute('aria-busy'); status.textContent = 'Library unavailable';
@@ -4604,6 +5162,7 @@
 				search.value = ''; sort.value = 'updated_at'; page = 1; loadLibraryList();
 			}).catch(function(error) { if (active) saveStatus.textContent = error.message || 'Could not save to the library.'; }).then(function() { if (active) button.disabled = false; });
 		});
+		if (typeof initialQuery === 'string') search.value = initialQuery;
 		loadLibraryList();
 		search.focus();
 	}
@@ -4944,12 +5503,20 @@
 
 	function initialize() {
 		setupLayout();
+		if (useNavigator) setupSectionsNavigator();
 		if (window.gtPbCanvasEditor) {
 			canvasEditor = window.gtPbCanvasEditor.mount({
-				container: dom.canvasInspector, canvas: dom.canvasWrap, config: config,
+				container: dom.canvasInspector, canvas: dom.canvasWrap, config: config, navigator: useNavigator,
 				clipboardWrite:clipboardWrite, clipboardRead:clipboardRead, copySection:copySection, pasteSection:pasteSection, openLibrary:showLibraryDialog,
 				getFrame: function() { return dom.previewFrame; }, getSections: function() { return state.sections; }, isEnabled: function() { return state.visualMode; },
-				selectSection: function(uid) { selectSectionFromPreview(indexOfUid(uid)); },
+				selectSection: function(uid) { selectSectionFromPreview(indexOfUid(uid), true); },
+				sectionName: function(uid) { return getSectionDisplayName(state.sections[indexOfUid(uid)], indexOfUid(uid)); },
+				openSectionPicker: openSectionPicker,
+				searchLibraryItems: config.libraryEnabled && config.restUrl ? searchLibraryItems : null,
+				addCodeSection: function(uid) { insertOutlineSection({ name: 'Blank code section' }, uid); },
+				isEmpty: isEmptyOutline,
+				getPreviewViewport: function() { return state.previewViewport; },
+				onElementSelected: function() { if (navigatorPanel) navigatorPanel.reveal(); },
 				onChange: function(uid, patch, checkpoint) {
 					var index = indexOfUid(uid); if (index < 0) return;
 					if (checkpoint) pushHistory(); Object.assign(state.sections[index], patch);
@@ -4961,6 +5528,10 @@
 					renderIndexList(); queuePreviewRender(0, true); queueAutosave();
 				},
 				addSection: function(serialized, afterUid, label) {
+					if (useNavigator) return insertOutlineSection({
+						kind: 'foreign', blockName: 'core/group', label: label || 'Group',
+						authorLabel: label || '', typeLabel: 'Group', serialized: serialized
+					}, afterUid);
 					state.visualMode=true;state.showCode=false;state.showPreview=true;
 					pushHistory(); var added = normalizeSection({ kind:'foreign',blockName:'core/group',label:label || 'Visual section',serialized:serialized,rendered:'' });
 					var index=afterUid ? indexOfUid(afterUid) : state.selectedIndex; if (index < 0) index=state.selectedIndex;
@@ -4974,6 +5545,7 @@
 				getSelectedUid: function() { return (state.sections[state.selectedIndex] || {}).uid; }
 			});
 		}
+		if (useNavigator) setupCompactToolbar();
 		collectPreviewAssets();
 		setupEvents();
 		setupCodeEditors();
@@ -4985,8 +5557,12 @@
 
 		if (draft && window.confirm('An unsaved draft was recovered. Restore it?\n\nChoose Cancel to discard this draft and open the saved page.')) {
 			draftMissingBaseline = typeof draft.contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(draft.contentHash);
-			draftConflict = !draftMissingBaseline && draft.contentHash !== config.contentHash;
-			if (!draftMissingBaseline) config.contentHash = draft.contentHash;
+			if (config.metadataHash && (typeof draft.metadataHash !== 'string' || !/^[a-f0-9]{64}$/.test(draft.metadataHash))) draftMissingBaseline = true;
+			draftConflict = !draftMissingBaseline && (draft.contentHash !== config.contentHash || (config.metadataHash && draft.metadataHash !== config.metadataHash));
+			if (!draftMissingBaseline) {
+				config.contentHash = draft.contentHash;
+				if (config.metadataHash) config.metadataHash = draft.metadataHash;
+			}
 			['pageTitle','pageSlug','pageTemplate'].forEach(function(field) { if (typeof draft[field] === 'string') state[field] = draft[field]; });
 			state.removedForeign = Number.isInteger(draft.removedForeign) && draft.removedForeign >= 0 ? draft.removedForeign : 0;
 			hydrateSections(draft.sections);
@@ -4999,58 +5575,9 @@
 			if (dom.saveStatus) dom.saveStatus.textContent = 'All changes saved';
 		}
 
-		// Listen for inline text edits from the preview iframe
-		window.addEventListener('message', function(e) {
-			if (!dom.previewFrame || e.source !== dom.previewFrame.contentWindow) return;
-			var data = e.data;
-			if (data && /^pb_canvas_/.test(data.type || '') && canvasEditor) { canvasEditor.handleMessage(data); return; }
-
-			if (data && 'md_pb_section_focus' === data.type) {
-				selectSectionFromPreview(indexOfUid(data.sectionUid));
-				return;
-			}
-
-			if (!data || data.type !== 'md_pb_inline_edit') {
-				return;
-			}
-
-			// Resolve by uid, not by the index the preview happened to hold: a
-			// reorder between render and edit would otherwise apply the edit to
-			// whichever section moved into that slot.
-			var idx = indexOfUid(data.sectionUid);
-
-			if (typeof idx !== 'number' || idx < 0 || idx >= state.sections.length) {
-				return;
-			}
-
-			var section = state.sections[idx];
-			if (!section || !section.content || section.kind === 'foreign' || section.blockId) {
-				return;
-			}
-
-			// Replace only the selected source range. Serializing the fragment
-			// would add closing tags that belong to a later section.
-			var updatedHtml = previewDom.replaceInnerHtml(section.content, data, document);
-			if (updatedHtml !== null) {
-				section.content = updatedHtml;
-				// Sync to CodeMirror if this is the selected section
-				if (idx === state.selectedIndex) {
-					if (state.hasCodeMirror && state.editors.html) {
-						state.syncingEditors = true;
-						setEditorValue(state.editors.html, section.content);
-						state.syncingEditors = false;
-					} else if (dom.textareaHtml) {
-						dom.textareaHtml.value = section.content;
-					}
-				}
-
-				renderIndexList();
-				queueAutosave();
-				// Don't re-render preview — we edited it in-place
-			} else {
-				queuePreviewRender(0, true);
-				window.alert('This text could not be matched to its source. Edit it in the HTML panel instead.');
-			}
+		// The content-only frame retains its existing message handshake.
+		window.addEventListener('message', function(event) {
+			if (dom.previewFrame && event.source === dom.previewFrame.contentWindow) handlePreviewMessage(event.data);
 		});
 
 		// Warn before leaving with unsaved changes

@@ -649,7 +649,6 @@ final class GT_PB_Agent {
 			echo '<a class="button button-primary" href="' . esc_url( self::SITE_AGENT_URL ) . '" target="_blank" rel="noopener noreferrer">' . esc_html( 'old' === $agent['state'] ? __( 'Get the latest Site Agent (free)', 'page-blocks-builder' ) : __( 'Get Site Agent (free)', 'page-blocks-builder' ) ) . '<span class="screen-reader-text"> ' . esc_html__( '(opens in a new tab)', 'page-blocks-builder' ) . '</span></a>';
 		}
 		echo '</p></div>';
-		echo '<style>.gt-pb-ai-agents .gt-pb-ai-lead{font-size:14px;max-width:780px}.gt-pb-ai-agents .gt-pb-ai-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin:16px 0;max-width:1200px}.gt-pb-ai-agents .gt-pb-ai-card{background:#fff;border:1px solid #c3c4c7;border-radius:4px;padding:4px 18px 12px}.gt-pb-ai-agents .gt-pb-ai-card ul,.gt-pb-ai-agents .gt-pb-ai-card ol{margin-left:18px}.gt-pb-ai-agents .gt-pb-ai-card ul{list-style:disc}.gt-pb-ai-agents .gt-pb-ai-card li{margin-bottom:6px}</style>';
 	}
 
 	/** A dismissible card on the All Page Blocks screen, pointing to the AI agents page. */

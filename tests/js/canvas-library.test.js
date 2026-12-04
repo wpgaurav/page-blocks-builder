@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 const builder = require('./helpers/builder');
+const starters = require('../../assets/js/section-starters.js');
 
 function fixture(t, sections = [{}], config = {}) {
 	const b = builder(t, sections, { config: { libraryEnabled: true, restUrl: '/wp-json/pbb/v1', restNonce: 'nonce', canManageLibrary: true, libraryEditUrl: '/wp-admin/admin.php?page=gt_pb_edit&id=', ...config } });
@@ -144,6 +145,29 @@ test('Escape restores opener focus and late requests cannot resurrect a closed l
 	b.libraryRequests[0].resolve([summary(1, 'Late')]); await b.settle();
 	assert.equal(b.query('#md-pb-library-overlay'), null);
 	assert.equal(b.libraryRequests.length, 1);
+});
+
+test('switching library tabs by keyboard preserves saved search and starter settings', async t => {
+	const b = fixture(t);
+	b.window.gtPbSectionStarters = starters;
+	await selectFirst(b);
+	const saved = b.query('#pb-library-saved-tab');
+	const starter = b.query('#pb-library-starters-tab');
+	const search = b.query('[data-library-search]');
+	search.value = 'Hero';
+	saved.dispatchEvent(new b.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+	assert.equal(b.doc.activeElement, starter);
+	assert.equal(b.query('#pb-library-saved').hidden, true);
+	assert.equal(starter.getAttribute('aria-selected'), 'true');
+	const starterClass = b.query('[name="section-class"]');
+	starterClass.value = 'qa-hero';
+	starter.dispatchEvent(new b.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+	assert.equal(b.doc.activeElement, saved);
+	assert.equal(search.value, 'Hero');
+	assert.equal(b.query('.pb-library-detail-heading h3').textContent, 'Hero');
+	starter.click();
+	assert.equal(b.query('[name="section-class"]').value, 'qa-hero');
+	assert.equal(b.libraryRequests.length, 2);
 });
 
 test('save to library preserves code settings, submits once, and respects library permissions', async t => {

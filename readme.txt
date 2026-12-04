@@ -4,7 +4,7 @@ Tags: page builder, html blocks, css sections, gutenberg, visual builder
 Requires at least: 6.0
 Tested up to: 6.9.1
 Requires PHP: 8.1
-Stable tag: 4.2.2
+Stable tag: 4.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -88,6 +88,9 @@ Check **Load CSS from a file** to give a section its own stylesheet in `wp-conte
 
 == Upgrade Notice ==
 
+= 4.3.0 =
+Adds a visual workspace inside the block editor, a compact front-end builder, and a searchable section library with HTML and CSS starters. Existing pages remain editable with their saved code.
+
 = 4.2.2 =
 Sites without a license see new versions and what activating the license unlocks.
 
@@ -119,6 +122,16 @@ Major release. Back up your database first: the schema change is one-way. Requir
 Security release. Fixes privilege escalation in the block preview (any Author could execute PHP on sites with PHP blocks enabled) and restores certificate verification on the update channel. If you have PHP blocks turned on, update now. Requires PHP 8.1.
 
 == Changelog ==
+
+= 4.3.0 =
+
+* Open the Page Blocks workspace from the WordPress block editor. Edit supported text, buttons, images, and layouts on the canvas, or switch to Code to work with HTML, CSS, and JavaScript.
+* Preview unsaved changes in the active theme's template with its header, footer, content width, and sidebars. Use Content only or Theme interactions when you need a different preview.
+* Use the compact builder toolbar and searchable Sections outline to find, rename, reorder, or insert sections. Preview width and responsive style scope have separate controls.
+* Browse Saved Sections and Starter Sections in either workspace. Choose from seven HTML and CSS starters, each scoped to a unique CSS class.
+* Keep site-wide styles out of the section actions menu. Updated controls support keyboard navigation, and settings and library editing fit narrow screens.
+* Gutenberg loads section previews as they approach the viewport and cancels outdated requests. Asset collection reuses theme stylesheet discovery and skips the extra block parse on pages without Page Blocks.
+* Repeated library placements share a database lookup. Their styles follow the same source and display conditions as their content.
 
 = 4.2.2 =
 

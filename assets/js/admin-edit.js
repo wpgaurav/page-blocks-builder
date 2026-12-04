@@ -244,13 +244,13 @@
 			if (previewOpen) {
 				$container.hide();
 				previewOpen = false;
-				$btn.find('.dashicons').removeClass('dashicons-hidden').addClass('dashicons-visibility');
+				$btn.attr('aria-expanded', 'false').find('.gt-pb-ui-icon').attr('data-icon', 'eye');
 				$status.text('');
 				return;
 			}
 			previewOpen = true;
 			$container.show();
-			$btn.find('.dashicons').removeClass('dashicons-visibility').addClass('dashicons-hidden');
+			$btn.attr('aria-expanded', 'true').find('.gt-pb-ui-icon').attr('data-icon', 'eye-off');
 			refreshPreview();
 		});
 
