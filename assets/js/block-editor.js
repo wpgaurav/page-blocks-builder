@@ -966,7 +966,10 @@
 				var globalCss = typeof config.previewGlobalCss === 'string' ? config.previewGlobalCss : '';
 				var revealJs  = typeof config.previewRevealJs === 'string' ? config.previewRevealJs : '';
 
-				return '<!DOCTYPE html><html' + ( dark ? ' data-theme="dark"' : '' ) + '><head><meta charset="utf-8">' +
+				// Both dark-mode conventions: Marketers Delight's data-theme attribute and
+				// Stackless's html.stackless-dark class, so a section written for
+				// either theme previews dark.
+				return '<!DOCTYPE html><html' + ( dark ? ' data-theme="dark" class="stackless-dark"' : '' ) + '><head><meta charset="utf-8">' +
 					'<meta name="viewport" content="width=device-width, initial-scale=1">' +
 					themeLinks +
 					( globalCss ? '<style id="pb-global-styles">' + globalCss + '</style>' : '' ) +

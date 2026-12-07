@@ -59,6 +59,7 @@ body.md-page-blocks-builder-shell {
 /* Themes commonly scope dark mode to an attribute on <html>, which outranks
    a plain body selector. */
 html[data-theme="dark"] body.md-page-blocks-builder-shell,
+html.stackless-dark body.md-page-blocks-builder-shell,
 html.dark body.md-page-blocks-builder-shell {
 	background: var(--pb-bg) !important;
 	color: var(--pb-text) !important;
