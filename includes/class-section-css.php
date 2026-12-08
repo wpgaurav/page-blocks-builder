@@ -146,9 +146,11 @@ class gt_pb_section_css {
 				self::$loader_printed = true;
 				// The WordPress attributes filter lets nonce-based CSPs authorize
 				// this file. No inline event handler or unsafe-inline is required.
+				// The minified copy unless SCRIPT_DEBUG is on or it is missing.
+				$file = ( defined( 'SCRIPT_DEBUG' ) && SCRIPT_DEBUG ) || ! is_readable( GT_PB_BUILDER_DIR . 'assets/js/deferred-css.min.js' ) ? 'assets/js/deferred-css.js' : 'assets/js/deferred-css.min.js';
 				$loader = wp_get_script_tag( array(
 					'id' => 'gt-pb-deferred-css',
-					'src' => GT_PB_BUILDER_URL . 'assets/js/deferred-css.js?ver=' . filemtime( GT_PB_BUILDER_DIR . 'assets/js/deferred-css.js' ),
+					'src' => GT_PB_BUILDER_URL . $file . '?ver=' . filemtime( GT_PB_BUILDER_DIR . $file ),
 					'defer' => true,
 				) );
 			}
