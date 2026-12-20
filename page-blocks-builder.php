@@ -615,7 +615,34 @@ class GT_Page_Blocks_Builder {
 
 		if ( ! is_admin() && $this->is_builder_request() ) {
 			add_filter( 'show_admin_bar', '__return_false' );
+			// The builder's own document shows editor UI. The theme belongs
+			// in the preview iframe, which loads it separately; here its
+			// button, heading and body rules restyle the panels.
+			// print_styles_array runs last, after themes that add style parts
+			// while printing.
+			add_filter( 'print_styles_array', array( $this, 'filter_builder_styles' ), PHP_INT_MAX );
 		}
+
+		// Add-ons hook in here. Priority 20 so every plugin's own
+		// plugins_loaded callbacks at the default priority have run.
+		add_action( 'plugins_loaded', array( $this, 'fire_loaded' ), 20 );
+	}
+
+	/**
+	 * Announce that Page Blocks Builder is ready for extensions.
+	 *
+	 * @since 4.4.0
+	 */
+	public function fire_loaded(): void {
+		/**
+		 * Fires once Page Blocks Builder has loaded. Extensions should
+		 * register their hooks from here.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param GT_Page_Blocks_Builder $plugin The plugin instance.
+		 */
+		do_action( 'gt_pb_loaded', $this );
 	}
 
 	/**
@@ -715,11 +742,13 @@ class GT_Page_Blocks_Builder {
 		// rendered unstyled. Registering the stylesheet as the block type's
 		// editor_style is what gets it injected into the iframe.
 		$style_path = GT_PB_BUILDER_DIR . 'assets/css/block-editor.css';
+		// Canvas selection outlines and labels live inside the iframe too.
+		wp_register_style( 'gt-pb-visual-canvas', GT_PB_BUILDER_URL . 'assets/css/visual-canvas.css', array(), filemtime( GT_PB_BUILDER_DIR . 'assets/css/visual-canvas.css' ) );
 		if ( file_exists( $style_path ) && ! wp_style_is( 'gt-page-block-editor', 'registered' ) ) {
 			wp_register_style(
 				'gt-page-block-editor',
 				GT_PB_BUILDER_URL . 'assets/css/block-editor.css',
-				array( 'dashicons', 'gt-pb-ui' ),
+				array( 'dashicons', 'gt-pb-ui', 'gt-pb-visual-canvas' ),
 				filemtime( $style_path )
 			);
 		}
@@ -727,7 +756,14 @@ class GT_Page_Blocks_Builder {
 		$args = array(
 			'render_callback' => array( $this, 'render_block' ),
 			'editor_style'    => 'gt-page-block-editor',
+			// Wide and full alignment. The section has no wrapper of its own,
+			// so render_block() puts the align class on its outermost element.
+			'supports'        => array(
+				'align' => array( 'wide', 'full' ),
+				'html'  => false,
+			),
 			'attributes'      => array(
+				'align'      => array( 'type' => 'string', 'default' => '' ),
 				// A non-zero blockId makes this block a *reference* to a library
 				// row: the code lives in one place and every placement updates
 				// together. Zero means the code is inline in these attributes.
@@ -773,10 +809,33 @@ class GT_Page_Blocks_Builder {
 			),
 		);
 
+		/**
+		 * Filters the Page Block type registration arguments.
+		 *
+		 * Add attributes here when an extension stores its own data on the
+		 * block. The editor registration must declare the same attributes
+		 * (see the pbb.block.attributes JavaScript filter), or a re-save drops
+		 * them from post content.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param array $args register_block_type() arguments.
+		 */
+		$args = (array) apply_filters( 'gt_pb_register_block_args', $args );
+
 		register_block_type( self::BLOCK_NAME, $args );
 
 		// Legacy name: identical render so un-migrated content keeps working.
 		register_block_type( self::LEGACY_BLOCK_NAME, $args );
+
+		/**
+		 * Fires after the Page Block type is registered on init.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param GT_Page_Blocks_Builder $plugin The plugin instance.
+		 */
+		do_action( 'gt_pb_init', $this );
 	}
 
 	/**
@@ -810,11 +869,12 @@ class GT_Page_Blocks_Builder {
 		$style_path  = GT_PB_BUILDER_DIR . 'assets/css/block-editor.css';
 
 		if ( file_exists( $script_path ) ) {
+			$this->enqueue_editor_api();
 			wp_enqueue_script( 'gt-pb-prototype-conversion', GT_PB_BUILDER_URL . 'assets/js/prototype-conversion.js', array( 'wp-blocks' ), filemtime( GT_PB_BUILDER_DIR . 'assets/js/prototype-conversion.js' ), true );
 			wp_enqueue_script(
 				'gt-page-block-editor',
 				GT_PB_BUILDER_URL . 'assets/js/block-editor.js',
-				array( 'gt-pb-prototype-conversion', 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n', 'wp-data', 'wp-api-fetch', 'wp-plugins', 'wp-editor', 'code-editor', 'wp-codemirror', 'gt-pb-performance' ),
+				array( 'gt-pb-prototype-conversion', 'gt-pb-api', 'gt-pb-visual-canvas', 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n', 'wp-data', 'wp-api-fetch', 'wp-plugins', 'wp-editor', 'code-editor', 'wp-codemirror', 'gt-pb-performance' ),
 				filemtime( $script_path ),
 				true
 			);
@@ -838,7 +898,16 @@ class GT_Page_Blocks_Builder {
 			wp_localize_script(
 				'gt-page-block-editor',
 				'mdPageBlockEditor',
-				array(
+				/**
+				 * Filters the settings passed to the Page Block editor script
+				 * as window.mdPageBlockEditor.
+				 *
+				 * @since 4.4.0
+				 *
+				 * @param array $settings Editor settings.
+				 * @param int   $post_id  Post being edited, or 0.
+				 */
+				apply_filters( 'gt_pb_editor_settings', array(
 					'codeEditorSettings' => $editor_settings,
 					'classSuggestions'   => $this->get_theme_class_suggestions(),
 					// theme.json presets and the variables the theme defines,
@@ -865,7 +934,8 @@ class GT_Page_Blocks_Builder {
 					'builderUrl'         => $this->can_access_builder( $post_id, wp_create_nonce( gt_page_blocks_builder_nonce_action( $post_id ) ) )
 						? gt_page_blocks_builder_url( $post_id, wp_create_nonce( gt_page_blocks_builder_nonce_action( $post_id ) ) )
 						: '',
-				)
+					'visualEditing'      => $this->visual_editing_settings(),
+				), $post_id )
 			);
 
 			$workspace_post_id = $post_id ?: get_the_ID();
@@ -881,12 +951,107 @@ class GT_Page_Blocks_Builder {
 				wp_register_style(
 					'gt-page-block-editor',
 					GT_PB_BUILDER_URL . 'assets/css/block-editor.css',
-					array( 'dashicons', 'gt-pb-ui' ),
+					array( 'dashicons', 'gt-pb-ui', 'gt-pb-visual-canvas' ),
 					filemtime( $style_path )
 				);
 			}
 			wp_enqueue_style( 'gt-page-block-editor' );
 		}
+
+		/**
+		 * Fires after Page Blocks Builder enqueues its block editor assets.
+		 * Enqueue extension scripts that depend on the gt-pb-api handle here.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param int $post_id Post being edited, or 0.
+		 */
+		do_action( 'gt_pb_editor_enqueue', $post_id );
+	}
+
+	/**
+	 * Register the public editor API (window.pbb) and the visual canvas.
+	 *
+	 * @since 4.4.0
+	 */
+	private function enqueue_editor_api(): void {
+		// Images in Visual mode come from the media library.
+		if ( current_user_can( 'upload_files' ) ) {
+			wp_enqueue_media();
+		}
+		$api    = 'assets/js/pbb-api.js';
+		$tree   = 'assets/js/source-tree.js';
+		$canvas = 'assets/js/visual-canvas.js';
+		wp_register_script( 'gt-pb-api', GT_PB_BUILDER_URL . $api, array( 'wp-hooks', 'wp-element', 'wp-components', 'wp-data', 'wp-api-fetch' ), filemtime( GT_PB_BUILDER_DIR . $api ), true );
+		wp_register_script( 'gt-pb-source-tree', GT_PB_BUILDER_URL . $tree, array(), filemtime( GT_PB_BUILDER_DIR . $tree ), true );
+		foreach ( array( 'gt-pb-visual-shared' => 'assets/js/visual-shared.js', 'gt-pb-visual-context' => 'assets/js/visual-context.js', 'gt-pb-visual-dock' => 'assets/js/visual-dock.js', 'gt-pb-visual-insert' => 'assets/js/visual-insert.js' ) as $handle => $file ) {
+			wp_register_script( $handle, GT_PB_BUILDER_URL . $file, array( 'gt-pb-api', 'gt-pb-source-tree', 'wp-element', 'wp-components', 'wp-i18n', 'wp-api-fetch', 'code-editor' ), filemtime( GT_PB_BUILDER_DIR . $file ), true );
+			wp_set_script_translations( $handle, 'page-blocks-builder', GT_PB_BUILDER_DIR . 'languages' );
+		}
+		$panels = 'assets/js/visual-panels.js';
+		wp_register_script(
+			'gt-pb-visual-panels',
+			GT_PB_BUILDER_URL . $panels,
+			array( 'gt-pb-api', 'gt-pb-source-tree', 'gt-pb-visual-shared', 'wp-element', 'wp-components', 'wp-data', 'wp-i18n' ),
+			filemtime( GT_PB_BUILDER_DIR . $panels ),
+			true
+		);
+		wp_set_script_translations( 'gt-pb-visual-panels', 'page-blocks-builder', GT_PB_BUILDER_DIR . 'languages' );
+		wp_register_script(
+			'gt-pb-visual-canvas',
+			GT_PB_BUILDER_URL . $canvas,
+			array( 'gt-pb-api', 'gt-pb-source-tree', 'gt-pb-visual-context', 'gt-pb-visual-panels', 'gt-pb-visual-dock', 'gt-pb-visual-insert', 'wp-element', 'wp-components', 'wp-block-editor', 'wp-data', 'wp-i18n', 'wp-hooks' ),
+			filemtime( GT_PB_BUILDER_DIR . $canvas ),
+			true
+		);
+		wp_set_script_translations( 'gt-pb-visual-canvas', 'page-blocks-builder', GT_PB_BUILDER_DIR . 'languages' );
+		wp_localize_script(
+			'gt-pb-api',
+			'gtPbApiSettings',
+			array(
+				'version'     => GT_PB_BUILDER_VERSION,
+				'breakpoints' => GT_PB_Editor_Design::breakpoints(),
+				'states'      => GT_PB_Editor_Design::states(),
+				// Shared classes (gt_pbb_class): stored rules accept these
+				// properties; only administrators can save them.
+				'sharedClasses' => array(
+					'properties' => GT_PB_Editor_Design::properties(),
+					'canManage'  => current_user_can( 'manage_options' ),
+					'route'      => '/pbb/v1/design-classes',
+				),
+			)
+		);
+		wp_enqueue_script( 'gt-pb-api' );
+	}
+
+	/**
+	 * Settings for element-level editing on the block canvas.
+	 *
+	 * @since 4.4.0
+	 * @return array<string,mixed>
+	 */
+	private function visual_editing_settings(): array {
+		/**
+		 * Filters element-level visual editing in the block editor.
+		 *
+		 * - enabled:     false hides the Visual mode entirely.
+		 * - defaultMode: 'visual', 'preview' or 'editor' for sections that
+		 *                can be edited visually.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param array $settings Visual editing settings.
+		 */
+		$settings = (array) apply_filters(
+			'gt_pb_visual_editing',
+			array(
+				'enabled'     => true,
+				'defaultMode' => 'visual',
+			)
+		);
+		$settings['enabled']     = ! empty( $settings['enabled'] );
+		$settings['defaultMode'] = in_array( $settings['defaultMode'] ?? '', array( 'visual', 'preview', 'editor' ), true ) ? $settings['defaultMode'] : 'visual';
+		return $settings;
 	}
 
 	private function enqueue_editor_workspace( $post_id, $editor_settings ) {
@@ -931,7 +1096,16 @@ class GT_Page_Blocks_Builder {
 		wp_localize_script(
 			'gt-pb-editor-workspace',
 			'gtPbEditorWorkspace',
-			array(
+			/**
+			 * Filters the settings passed to the Page Blocks workspace as
+			 * window.gtPbEditorWorkspace.
+			 *
+			 * @since 4.4.0
+			 *
+			 * @param array $settings Workspace settings.
+			 * @param int   $post_id  Post being edited.
+			 */
+			apply_filters( 'gt_pb_workspace_settings', array(
 				'blockNames'  => array( self::BLOCK_NAME, self::LEGACY_BLOCK_NAME ),
 				'codeEditor'  => $editor_settings,
 				'postId'      => $post_id,
@@ -944,15 +1118,15 @@ class GT_Page_Blocks_Builder {
 				'siteEditorUrl'  => wp_is_block_theme() && current_user_can( 'edit_theme_options' ) ? admin_url( 'site-editor.php' ) : '',
 				'design'      => array(
 					'blocks'      => GT_PB_Editor_Design::BLOCKS,
-					'properties'  => GT_PB_Editor_Design::PROPERTIES,
-					'breakpoints' => GT_PB_Editor_Design::BREAKPOINTS,
-					'states'      => GT_PB_Editor_Design::STATES,
+					'properties'  => GT_PB_Editor_Design::properties(),
+					'breakpoints' => GT_PB_Editor_Design::breakpoints(),
+					'states'      => GT_PB_Editor_Design::states(),
 					'canManage'   => current_user_can( 'manage_options' ),
 				),
 				'previewUrl'  => $permalink && $this->can_render_editor_snapshot()
 					? add_query_arg( 'gt_pb_document_preview', '1', $permalink )
 					: '',
-			)
+			), $post_id )
 		);
 	}
 
@@ -975,6 +1149,87 @@ class GT_Page_Blocks_Builder {
 		if ( ! empty( $attributes['sectionHidden'] ) ) {
 			return '';
 		}
+
+		/**
+		 * Short-circuits a Page Block's render. Return a string to use it as
+		 * the block's output; return null to render normally.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param string|null $output     Null to continue rendering.
+		 * @param array       $attributes Block attributes.
+		 */
+		$pre = apply_filters( 'gt_pb_pre_render_section', null, $attributes );
+		if ( null !== $pre ) {
+			return (string) $pre;
+		}
+
+		/**
+		 * Fires before a Page Block renders.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param array $attributes Block attributes.
+		 */
+		do_action( 'gt_pb_before_render_section', $attributes );
+		$output = self::apply_alignment( $this->render_section( $attributes ), (string) ( $attributes['align'] ?? '' ) );
+
+		/**
+		 * Filters a Page Block's complete output: its CSS, HTML and any
+		 * inline script.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param string $output     Rendered output.
+		 * @param array  $attributes Block attributes.
+		 */
+		$output = (string) apply_filters( 'gt_pb_section_output', $output, $attributes );
+
+		/**
+		 * Fires after a Page Block renders.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param string $output     Rendered output.
+		 * @param array  $attributes Block attributes.
+		 */
+		do_action( 'gt_pb_after_render_section', $output, $attributes );
+
+		return $output;
+	}
+
+	/**
+	 * Add alignwide or alignfull to the section's outermost element: the
+	 * first tag that isn't a style, script or link tag.
+	 *
+	 * @since 4.4.0
+	 *
+	 * @param string $html  Rendered section.
+	 * @param string $align Block alignment.
+	 * @return string
+	 */
+	public static function apply_alignment( string $html, string $align ): string {
+		if ( ! in_array( $align, array( 'wide', 'full' ), true ) || '' === $html || ! class_exists( 'WP_HTML_Tag_Processor' ) ) {
+			return $html;
+		}
+		$tags = new WP_HTML_Tag_Processor( $html );
+		while ( $tags->next_tag() ) {
+			if ( in_array( $tags->get_tag(), array( 'STYLE', 'SCRIPT', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE' ), true ) ) {
+				continue;
+			}
+			$tags->add_class( 'align' . $align );
+			return $tags->get_updated_html();
+		}
+		return $html;
+	}
+
+	/**
+	 * Render one inline or linked section.
+	 *
+	 * @param array $attributes Block attributes.
+	 * @return string
+	 */
+	private function render_section( array $attributes ): string {
 		$native_content = ! empty( $attributes['nativeContent'] );
 		$native_valid = GT_PB_Native_Content::validate_section( $attributes );
 		if ( is_wp_error( $native_valid ) ) {
@@ -989,6 +1244,26 @@ class GT_Page_Blocks_Builder {
 		$content      = isset( $attributes['content'] ) ? (string) $attributes['content'] : '';
 		$css          = isset( $attributes['css'] ) ? (string) $attributes['css'] : '';
 		$js           = isset( $attributes['js'] ) ? (string) $attributes['js'] : '';
+
+		/**
+		 * Filters a section's CSS before it is sanitized and printed.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param string $css        Section CSS.
+		 * @param array  $attributes Block attributes.
+		 */
+		$css = (string) apply_filters( 'gt_pb_section_css', $css, $attributes );
+
+		/**
+		 * Filters a section's JavaScript before it is printed or queued.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param string $js         Section JavaScript.
+		 * @param array  $attributes Block attributes.
+		 */
+		$js = (string) apply_filters( 'gt_pb_section_js', $js, $attributes );
 		$js_loc       = isset( $attributes['jsLocation'] ) && $attributes['jsLocation'] === 'inline' ? 'inline' : 'footer';
 		$output_mode  = isset( $attributes['output'] ) ? $attributes['output'] : 'inline';
 		$format       = ! empty( $attributes['format'] );
@@ -1041,7 +1316,18 @@ class GT_Page_Blocks_Builder {
 			}
 			$content = do_shortcode( $content );
 
-			$output .= self::minify_html( (string) $content );
+			/**
+			 * Filters a section's HTML after PHP, formatting and shortcodes
+			 * run, before it is minified.
+			 *
+			 * @since 4.4.0
+			 *
+			 * @param string $content    Section HTML.
+			 * @param array  $attributes Block attributes.
+			 */
+			$content = (string) apply_filters( 'gt_pb_section_html', (string) $content, $attributes );
+
+			$output .= self::minify_html( $content );
 		}
 
 		if ( $js !== '' && ! $is_file_mode ) {
@@ -1117,10 +1403,81 @@ class GT_Page_Blocks_Builder {
 			return;
 		}
 
-		$combined = implode( ';', $this->footer_scripts );
+		/**
+		 * Filters the section scripts printed together in the footer, keyed
+		 * by a hash of each script.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param array<string,string> $scripts Footer scripts.
+		 */
+		$scripts = array_filter( (array) apply_filters( 'gt_pb_footer_scripts', $this->footer_scripts ), 'is_string' );
+		$this->footer_scripts = array();
+		if ( ! $scripts ) {
+			return;
+		}
+		$combined = implode( ';', $scripts );
 		echo '<script>' . $combined . '</script>' . "\n";
 
 		$this->footer_scripts = array();
+	}
+
+	/**
+	 * Remove theme, global and block styles from the builder document.
+	 *
+	 * @since 4.4.0
+	 *
+	 * @param string[] $handles Styles about to be printed.
+	 * @return string[]
+	 */
+	public function filter_builder_styles( $handles ) {
+		if ( ! is_array( $handles ) ) {
+			return $handles;
+		}
+		$styles = wp_styles();
+		$themes = wp_normalize_path( get_theme_root_uri() );
+		$memo   = array();
+		// A style counts as theme CSS when it, or anything it depends on,
+		// loads from the themes directory (plugins often hang their inline
+		// CSS off the theme's handle).
+		$is_theme = static function ( string $handle, int $depth = 0 ) use ( &$is_theme, &$memo, $styles, $themes ): bool {
+			if ( isset( $memo[ $handle ] ) ) {
+				return $memo[ $handle ];
+			}
+			$memo[ $handle ] = false;
+			$item = $styles->registered[ $handle ] ?? null;
+			if ( ! $item || $depth > 10 ) {
+				return false;
+			}
+			$src = is_string( $item->src ) ? $item->src : '';
+			$hit = '' !== $src && str_starts_with( wp_normalize_path( $src ), $themes );
+			foreach ( (array) $item->deps as $dep ) {
+				$hit = $hit || $is_theme( (string) $dep, $depth + 1 );
+			}
+			return $memo[ $handle ] = $hit;
+		};
+		return array_values(
+			array_filter(
+				$handles,
+				static function ( $handle ) use ( $styles, $is_theme ): bool {
+					$handle = (string) $handle;
+					$src    = isset( $styles->registered[ $handle ] ) && is_string( $styles->registered[ $handle ]->src ) ? $styles->registered[ $handle ]->src : '';
+					$global = in_array( $handle, array( 'global-styles', 'core-block-supports', 'classic-theme-styles', 'wp-block-library', 'wp-block-library-theme' ), true ) || str_starts_with( $handle, 'wp-block-' );
+					/**
+					 * Filters whether a stylesheet is kept out of the builder
+					 * document. Theme stylesheets and global and block styles
+					 * are removed by default; the preview loads the theme itself.
+					 *
+					 * @since 4.4.0
+					 *
+					 * @param bool   $remove Whether to remove it.
+					 * @param string $handle Style handle.
+					 * @param string $src    Stylesheet URL, or '' for inline-only styles.
+					 */
+					return ! apply_filters( 'gt_pb_builder_remove_style', $is_theme( $handle ) || $global, $handle, $src );
+				}
+			)
+		);
 	}
 
 	/**
@@ -1240,6 +1597,21 @@ class GT_Page_Blocks_Builder {
 		GT_PB_Canvas_Editor::enqueue();
 		$this->enqueue_section_starters();
 		$shell_deps = array( 'code-editor', 'wp-codemirror', 'gt-page-block-preview-dom', 'gt-pb-performance', 'gt-pb-canvas-editor', 'gt-pb-section-starters' );
+		// Element editing for code sections: the block editor's Visual mode
+		// panels, mounted in the builder's inspector.
+		$this->enqueue_editor_api();
+		$builder_visual = 'assets/js/builder-visual.js';
+		wp_enqueue_script(
+			'gt-pb-builder-visual',
+			GT_PB_BUILDER_URL . $builder_visual,
+			array( 'gt-pb-api', 'gt-pb-source-tree', 'gt-pb-visual-shared', 'gt-pb-visual-context', 'gt-pb-visual-panels', 'gt-pb-visual-insert', 'wp-element', 'wp-components', 'wp-data', 'wp-i18n', 'wp-block-editor' ),
+			filemtime( GT_PB_BUILDER_DIR . $builder_visual ),
+			true
+		);
+		wp_set_script_translations( 'gt-pb-builder-visual', 'page-blocks-builder', GT_PB_BUILDER_DIR . 'languages' );
+		wp_enqueue_style( 'wp-components' );
+		wp_enqueue_style( 'gt-pb-visual-canvas' );
+		$shell_deps[] = 'gt-pb-builder-visual';
 		if ( $sections_navigator ) {
 			$navigator_script = 'assets/js/sections-navigator.js';
 			$navigator_style  = 'assets/css/sections-navigator.css';
@@ -4497,6 +4869,18 @@ class GT_Page_Blocks_Builder {
 		} else {
 			$this->delete_asset_file( $post_id, 'gb-', 'js' );
 		}
+
+		/**
+		 * Fires after Page Blocks Builder processes a saved post that
+		 * contains blocks: asset files are written by now.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param int     $post_id Post ID.
+		 * @param WP_Post $post    Post object.
+		 * @param array   $blocks  Parsed blocks of the post.
+		 */
+		do_action( 'gt_pb_after_save', $post_id, $post, $blocks );
 	}
 
 	/**
@@ -4529,6 +4913,18 @@ class GT_Page_Blocks_Builder {
 	 * @return string
 	 */
 	public static function minify_css( $css ) {
+		/**
+		 * Filters whether section output is minified. The type is css, js
+		 * or html.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param bool   $minify Whether to minify.
+		 * @param string $type   Output type.
+		 */
+		if ( ! apply_filters( 'gt_pb_minify', true, 'css' ) ) {
+			return (string) $css;
+		}
 		return gt_pb_text::minify_css( $css );
 	}
 
@@ -4540,6 +4936,18 @@ class GT_Page_Blocks_Builder {
 	 * @return string
 	 */
 	public static function minify_js( $js ) {
+		/**
+		 * Filters whether section output is minified. The type is css, js
+		 * or html.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param bool   $minify Whether to minify.
+		 * @param string $type   Output type.
+		 */
+		if ( ! apply_filters( 'gt_pb_minify', true, 'js' ) ) {
+			return (string) $js;
+		}
 		return gt_pb_text::minify_js( $js );
 	}
 
@@ -4551,6 +4959,18 @@ class GT_Page_Blocks_Builder {
 	 * @return string
 	 */
 	public static function minify_html( $html ) {
+		/**
+		 * Filters whether section output is minified. The type is css, js
+		 * or html.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param bool   $minify Whether to minify.
+		 * @param string $type   Output type.
+		 */
+		if ( ! apply_filters( 'gt_pb_minify', true, 'html' ) ) {
+			return (string) $html;
+		}
 		return gt_pb_text::minify_html( $html );
 	}
 

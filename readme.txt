@@ -123,6 +123,21 @@ Security release. Fixes privilege escalation in the block preview (any Author co
 
 == Changelog ==
 
+= 4.4.0 (unreleased) =
+
+* Visual mode in the block editor: a section's HTML renders on the canvas, and clicking any element selects it. A breadcrumb shows where it sits, the Element panel lists its tag, classes, attributes and the section CSS rules that match it, and the toolbar can select the parent, move, duplicate or remove it, or open its code. Double-click text to edit it in place.
+* Every visual edit rewrites only that element's range in the section HTML, so the code stays the source and the rest of it is untouched. Undo restores the exact previous code. Sections with PHP, wpautop formatting, converted WordPress blocks or a library link keep opening in Preview.
+* Visual mode adds a Layers tree (search, keyboard navigation, drag to move an element before, after or inside another), an editable Element panel (tag, ID, classes, attributes, text) and a Styles panel. Styles are written as real CSS rules in the section CSS, per breakpoint and state (hover, focus), with theme color and font size presets, copy and paste, and one-click readable class names. Choosing a breakpoint switches the editor's device preview.
+* Visual mode code panel: the section's HTML, CSS and JS in CodeMirror under the canvas. It highlights the selected element and its CSS rules, and moving the cursor in the HTML selects the element there. Resizable, and remembered between visits.
+* Visual mode inserter: sections, containers, grids, rows, headings, text, links, buttons, lists, quotes, dividers, form fields and pasted HTML, after the selected element, inside it or at the end.
+* Images come from the media library: double-click an image or use Replace in the Element panel, choose background images, and insert new images. Replacing sets the size, a wp-image class and missing alt text.
+* The Styles panel has a CSS mode that edits the same rule as the visual controls, and states for pseudo-classes and pseudo-elements (::before, ::after, :nth-child() and more), including any custom combination.
+* Page Blocks support wide and full alignment. The align class is added to the section's outermost element.
+* The frontend builder edits code sections element by element too. Click any element in the preview to get the same breadcrumb, element actions, inserter, Layers, Element and Styles panels as the block editor, with the selected element and its CSS rules highlighted in the code panes. Clicking a code section no longer forces Code mode.
+* Shared classes in Visual mode: create one from the Styles panel (blank, or copied from a local class), apply it to any element from the Element panel, and edit it with the same controls. One set of rules serves the whole site and prints only on pages that use the class, including inside Page Block HTML.
+* The frontend builder's own panels no longer pick up the theme's button, heading and body styles. The preview keeps the full theme.
+* New hooks for extensions, documented in docs/hooks.md: PHP actions and filters for loading, rendering, saving, minifying, breakpoints, states and style properties, and a JavaScript API (window.pbb) with element controls, toolbar actions, inspector slots and filters. A working example add-on is in examples/pbb-example-extension.
+
 = 4.3.2 =
 
 * Pages with deferred section styles load a minified copy of the small loader script that applies them. With SCRIPT_DEBUG on, the readable source loads instead.

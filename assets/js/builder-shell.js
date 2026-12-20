@@ -12,6 +12,8 @@
 	var config = window.mdPbBuilder || {};
 	var previewDom = window.gtPbPreviewDom;
 	var canvasEditor = null;
+	// Element editing for code sections (builder-visual.js).
+	var builderVisual = null;
 	var navigatorPanel = null;
 	var useNavigator = !!config.sectionsNavigator && !!window.gtPbSectionsNavigator;
 
@@ -733,7 +735,9 @@
 		if (data && /^pb_canvas_/.test(data.type || '') && canvasEditor) { canvasEditor.handleMessage(data); return; }
 
 		if (data && 'md_pb_section_focus' === data.type) {
-			selectSectionFromPreview(indexOfUid(data.sectionUid));
+			// Code sections that can be edited element by element keep the
+			// current mode instead of jumping to Code.
+			selectSectionFromPreview(indexOfUid(data.sectionUid), !!(builderVisual && builderVisual.isEditable(data.sectionUid)));
 			return;
 		}
 
@@ -1041,6 +1045,7 @@
 					previewDom.markSections(doc);
 					renderedStructure = structure;
 					if (theme) mountThemeCanvas(dom.previewFrame.contentWindow);
+					if (builderVisual) builderVisual.attach(dom.previewFrame.contentWindow);
 					(preview.scripts || []).forEach(function(code) {
 						var script = doc.createElement('script');
 						script.textContent = code;
@@ -2556,6 +2561,7 @@
 		refreshCodeEditors();
 		if (navigatorPanel) navigatorPanel.reveal();
 		queuePreviewRender(0, true); // force full render on structural changes
+		if (builderVisual) builderVisual.refresh();
 	}
 
 	function ensureSelectedIndexVisible() {
@@ -5544,6 +5550,32 @@
 				setPreviewViewport: function(viewport) { state.previewViewport = viewport; applyPreviewViewport(); },
 				getSelectedUid: function() { return (state.sections[state.selectedIndex] || {}).uid; }
 			});
+		if (window.gtPbBuilderVisual && dom.canvasInspector && dom.canvasInspector.parentNode) {
+			var visualHost = document.createElement('div');
+			visualHost.className = 'pbv-builder-host';
+			dom.canvasInspector.parentNode.insertBefore(visualHost, dom.canvasInspector.nextSibling);
+			builderVisual = window.gtPbBuilderVisual.mount({
+				container: visualHost,
+				getSections: function() { return state.sections; },
+				getFrame: function() { return dom.previewFrame; },
+				selectSection: function(uid) { var index = indexOfUid(uid); if (index !== state.selectedIndex) selectSectionFromPreview(index, true); },
+				onChange: function(uid, patch, checkpoint) {
+					var index = indexOfUid(uid); if (index < 0) return;
+					if (checkpoint) pushHistory(); Object.assign(state.sections[index], patch);
+					if (index === state.selectedIndex) {
+						state.syncingEditors = true;
+						['content','css'].forEach(function(key) { if (typeof patch[key] !== 'string') return; var editorKey = key === 'content' ? 'html' : 'css'; if (state.editors[editorKey]) setEditorValue(state.editors[editorKey], patch[key]); else if (dom[editorKey === 'html' ? 'textareaHtml' : 'textareaCss']) dom[editorKey === 'html' ? 'textareaHtml' : 'textareaCss'].value = patch[key]; });
+						state.syncingEditors = false;
+					}
+					renderIndexList(); queuePreviewRender(0, true); queueAutosave();
+				},
+				getEditor: function(tab) { var editor = state.editors[tab]; return editor && editor.codemirror ? editor.codemirror : null; },
+				showCode: function(tab) {
+					if (!state.showCode) { state.showCode = true; renderAll(); }
+					if (useNavigator && (tab === 'css' || tab === 'js')) setRightPaneMode(tab);
+				}
+			});
+		}
 		}
 		if (useNavigator) setupCompactToolbar();
 		collectPreviewAssets();

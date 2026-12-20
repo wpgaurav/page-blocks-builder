@@ -126,18 +126,108 @@ final class GT_PB_Editor_Design {
 			'post_content' => wp_json_encode( $rules ),
 		);
 		if ( ! $id ) {
-			$slug = preg_replace( '/[^a-z0-9-]+/', '', remove_accents( strtolower( $title ) ) );
+			$slug = preg_replace( '/[^a-z0-9-]+/', '', sanitize_title( $title ) );
 			$fields['post_name'] = ( substr( trim( $slug, '-' ), 0, 80 ) ?: 'style' ) . '-' . substr( wp_generate_uuid4(), 0, 8 );
 		}
 		$result = wp_insert_post( wp_slash( $fields ), true );
 		return is_wp_error( $result ) ? $result : self::class_record( get_post( $result ) );
 	}
 
+	/**
+	 * Breakpoints keyed by name, as max-width in pixels. desktop is always
+	 * present with 0 (no media query).
+	 *
+	 * @since 4.4.0
+	 * @return array<string,int>
+	 */
+	public static function breakpoints(): array {
+		/**
+		 * Filters the design breakpoints: name => max-width in pixels.
+		 * desktop (0) is always kept. Names may use a-z, 0-9 and dashes.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param array<string,int> $breakpoints Breakpoints.
+		 */
+		$filtered = (array) apply_filters( 'gt_pb_breakpoints', self::BREAKPOINTS );
+		$output   = array( 'desktop' => 0 );
+		foreach ( $filtered as $name => $width ) {
+			if ( is_string( $name ) && preg_match( '/^[a-z0-9-]{1,32}$/D', $name ) && 'desktop' !== $name && (int) $width > 0 ) {
+				$output[ $name ] = (int) $width;
+			}
+		}
+		// Widest first, so narrower media queries print later and win.
+		uasort( $output, static fn( $a, $b ) => ( 0 === $a ? -1 : ( 0 === $b ? 1 : $b <=> $a ) ) );
+		return $output;
+	}
+
+	/**
+	 * Interaction states keyed by name, as a selector suffix.
+	 *
+	 * @since 4.4.0
+	 * @return array<string,string>
+	 */
+	public static function states(): array {
+		/**
+		 * Filters the design states: name => selector suffix such as
+		 * ':hover' or '::before'. base ('') is always kept.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param array<string,string> $states States.
+		 */
+		$filtered = (array) apply_filters( 'gt_pb_states', self::STATES );
+		$output   = array( 'base' => '' );
+		foreach ( $filtered as $name => $suffix ) {
+			if ( is_string( $name ) && preg_match( '/^[a-z0-9-]{1,32}$/D', $name ) && 'base' !== $name &&
+				is_string( $suffix ) && preg_match( '/^(?::{1,2}[a-z-]+(?:\([a-z0-9 .#:_-]*\))?)+$/D', $suffix ) ) {
+				$output[ $name ] = $suffix;
+			}
+		}
+		return $output;
+	}
+
+	/**
+	 * CSS properties the design controls may write.
+	 *
+	 * @since 4.4.0
+	 * @return string[]
+	 */
+	public static function properties(): array {
+		/**
+		 * Filters the CSS properties the design controls may write. Values
+		 * still pass the same validation.
+		 *
+		 * @since 4.4.0
+		 *
+		 * @param string[] $properties CSS property names.
+		 */
+		return self::property_names( apply_filters( 'gt_pb_style_properties', self::PROPERTIES ) );
+	}
+
+	/**
+	 * Valid CSS property names from a filtered value of any type.
+	 *
+	 * @param mixed $value Filter result.
+	 * @return string[]
+	 */
+	private static function property_names( mixed $value ): array {
+		$names = array();
+		foreach ( is_array( $value ) ? $value : array() as $name ) {
+			if ( is_string( $name ) && preg_match( '/^-{0,2}[a-z][a-z0-9-]{0,63}$/D', $name ) ) {
+				$names[ $name ] = $name;
+			}
+		}
+		return array_values( $names );
+	}
+
 	public static function clean_rules( $input ): array {
 		$output = array();
-		foreach ( self::BREAKPOINTS as $device => $width ) {
-			foreach ( self::STATES as $state => $suffix ) {
-				foreach ( self::PROPERTIES as $property ) {
+		$states = self::states();
+		$properties = self::properties();
+		foreach ( self::breakpoints() as $device => $width ) {
+			foreach ( $states as $state => $suffix ) {
+				foreach ( $properties as $property ) {
 					$value = $input[ $device ][ $state ][ $property ] ?? '';
 					if ( ! is_string( $value ) || '' === trim( $value ) || strlen( $value ) > 180 ||
 						preg_match( '/[;{}<>@\\\\]|\/\*|url\s*\(|!important/i', $value ) ||
@@ -160,9 +250,9 @@ final class GT_PB_Editor_Design {
 				foreach ( $decls as $property => $value ) {
 					$properties .= $property . ':' . $value . ( $instance || 'desktop' !== $device ? '!important' : '' ) . ';';
 				}
-				$rules .= $selector . self::STATES[ $state ] . '{' . $properties . '}';
+				$rules .= $selector . ( self::states()[ $state ] ?? '' ) . '{' . $properties . '}';
 			}
-			$width = self::BREAKPOINTS[ $device ];
+			$width = self::breakpoints()[ $device ] ?? 0;
 			$css  .= $width ? '@media(max-width:' . $width . 'px){' . $rules . '}' : $rules;
 		}
 		return $css;
@@ -176,21 +266,70 @@ final class GT_PB_Editor_Design {
 			if ( isset( self::$css[ $name ] ) ) {
 				continue;
 			}
-			if ( preg_match( '/^pbb-class-([a-z0-9-]+)$/D', $name, $matched ) ) {
-				$record = get_page_by_path( $matched[1], OBJECT, self::POST_TYPE );
-				self::$css[ $name ] = $record && 'publish' === $record->post_status
-					? self::compile( '.' . $name, self::class_record( $record )['rules'] )
-					: '';
+			if ( preg_match( '/^pbb-class-([a-z0-9-]+)$/D', $name ) ) {
+				self::collect_class( $name );
 			}
 			if ( preg_match( '/^pbb-design-[a-f0-9]{32}$/D', $name ) && ! empty( $attrs[ self::ATTRIBUTE ] ) && is_array( $attrs[ self::ATTRIBUTE ] ) ) {
 				self::$css[ $name ] = self::compile( '.' . $name . '.' . $name, $attrs[ self::ATTRIBUTE ], true );
 			}
+		}
+		// Shared classes used inside a Page Block's own HTML.
+		if ( isset( $block['blockName'] ) && is_string( $block['blockName'] ) && class_exists( 'GT_Page_Blocks_Builder' ) &&
+			GT_Page_Blocks_Builder::is_page_block_name( $block['blockName'] ) && isset( $attrs['content'] ) && is_string( $attrs['content'] ) ) {
+			self::collect_html( $attrs['content'] );
+		}
+	}
+
+	/**
+	 * Compile one shared class (pbb-class-{slug}) once per request.
+	 *
+	 * @since 4.4.0
+	 */
+	private static function collect_class( string $name ): void {
+		if ( isset( self::$css[ $name ] ) || ! preg_match( '/^pbb-class-([a-z0-9-]+)$/D', $name, $matched ) ) {
+			return;
+		}
+		$record = get_page_by_path( $matched[1], OBJECT, self::POST_TYPE );
+		self::$css[ $name ] = $record && 'publish' === $record->post_status
+			? self::compile( '.' . $name, self::class_record( $record )['rules'] )
+			: '';
+	}
+
+	/**
+	 * Shared class names used in class attributes of an HTML fragment.
+	 *
+	 * @since 4.4.0
+	 * @return string[]
+	 */
+	public static function shared_classes_in( string $html ): array {
+		if ( ! str_contains( $html, 'pbb-class-' ) || ! preg_match_all( '/\bclass\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)/i', $html, $attributes ) ) {
+			return array();
+		}
+		$names = array();
+		foreach ( $attributes[1] as $value ) {
+			if ( preg_match_all( '/(?<![\w-])pbb-class-[a-z0-9-]+(?![\w-])/', $value, $found ) ) {
+				foreach ( $found[0] as $name ) {
+					$names[ $name ] = true;
+				}
+			}
+		}
+		return array_keys( $names );
+	}
+
+	private static function collect_html( string $html ): void {
+		foreach ( self::shared_classes_in( $html ) as $name ) {
+			self::collect_class( $name );
 		}
 	}
 
 	public static function collect_rendered( string $html, array $block ): string {
 		if ( ! is_admin() ) {
 			self::collect( $block );
+			// Linked library sections and template regions only show their
+			// HTML once rendered.
+			if ( isset( $block['blockName'] ) && is_string( $block['blockName'] ) && class_exists( 'GT_Page_Blocks_Builder' ) && GT_Page_Blocks_Builder::is_page_block_name( $block['blockName'] ) ) {
+				self::collect_html( $html );
+			}
 		}
 		return $html;
 	}

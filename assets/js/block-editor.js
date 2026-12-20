@@ -517,7 +517,12 @@
 			]
 		},
 
+		// Wide and full alignment; the frontend adds the class to the
+		// section's outermost element.
+		supports: { align: [ 'wide', 'full' ], html: false },
+
 		attributes: {
+			align:      { type: 'string', default: '' },
 			// A non-zero blockId makes this block a *reference* to a library
 			// row: the code lives in one place and every placement follows it.
 			// This must mirror the PHP registration — a client registration
@@ -564,7 +569,23 @@
 
 			var hasAnyContent = !! ( attributes.content || attributes.css || attributes.js );
 
-			var modeState = useState( hasAnyContent || isLinked ? 'preview' : 'editor' );
+			var pbbApi = window.pbb;
+			var visualApi = window.gtPbVisual;
+			var visualSettings = config.visualEditing || {};
+			var canVisual = !! ( visualApi && visualSettings.enabled !== false && visualApi.isEligible( attributes ) );
+			var modeState = useState( function () {
+				var initial = hasAnyContent || isLinked ? 'preview' : 'editor';
+				if ( canVisual && hasAnyContent ) {
+					initial = visualSettings.defaultMode || 'visual';
+				}
+				/**
+				 * Filters the mode a Page Block opens in: visual, preview or editor.
+				 *
+				 * @param {string} mode       Default mode.
+				 * @param {Object} attributes Block attributes.
+				 */
+				return pbbApi ? pbbApi.applyFilters( 'pbb.block.defaultMode', initial, attributes ) : initial;
+			} );
 			var mode = modeState[0];
 			var setMode = modeState[1];
 			var previewDocState = useState( '' );
@@ -640,6 +661,28 @@
 			// preview — the editor tabs would write attributes render_block()
 			// throws away.
 			var viewMode = isLinked || isPrototype ? 'preview' : mode;
+			if ( viewMode === 'visual' && ! canVisual ) {
+				viewMode = 'preview';
+			}
+
+			// Open the code view with the caret at a source offset.
+			function editCodeAt( offset, tab ) {
+				var key = tab === 'css' || tab === 'js' ? tab : 'html';
+				setActiveTab( key );
+				setMode( 'editor' );
+				window.setTimeout( function () {
+					var cm = editorsRef.current[ key ];
+					var area = textareasRef.current[ key ];
+					if ( cm && typeof cm.posFromIndex === 'function' ) {
+						cm.focus();
+						cm.setCursor( cm.posFromIndex( offset || 0 ) );
+						cm.scrollIntoView( null, 120 );
+					} else if ( area ) {
+						area.focus();
+						area.setSelectionRange( offset || 0, offset || 0 );
+					}
+				}, 80 );
+			}
 
 			var phpDetected = /<\?(?:php|=)/.test( source.content || '' );
 			var notices = wp.data && wp.data.dispatch ? wp.data.dispatch( 'core/notices' ) : null;
@@ -866,7 +909,7 @@
 			}, [ attributes.content, attributes.css, attributes.js ] );
 
 			useEffect( function() {
-				if ( viewMode === 'preview' ) {
+				if ( viewMode !== 'editor' ) {
 					destroyCodeEditors();
 					return;
 				}
@@ -1431,6 +1474,12 @@
 
 			var toolbar = el( BlockControls, {},
 				el( ToolbarGroup, {},
+					canVisual && el( ToolbarButton, {
+						icon: 'edit',
+						label: __( 'Visual edit' ),
+						isPressed: viewMode === 'visual',
+						onClick: function() { setMode( 'visual' ); }
+					} ),
 					el( ToolbarButton, {
 						icon: 'visibility',
 						label: __( 'Preview' ),
@@ -1461,7 +1510,12 @@
 				? __( 'Set on the library block. Unlink to control it here.' )
 				: undefined;
 
+			var slotProps = { clientId: props.clientId, attributes: attributes, setAttributes: props.setAttributes, mode: viewMode };
+			var slotTop = pbbApi && pbbApi.slots.PbbInspectorTop;
+			var slotBottom = pbbApi && pbbApi.slots.PbbInspectorBottom;
+			var inspectorBottom = slotBottom ? el( InspectorControls, null, el( slotBottom.Slot, { fillProps: slotProps } ) ) : null;
 			var inspector = el( InspectorControls, null,
+				slotTop && el( slotTop.Slot, { fillProps: slotProps } ),
 				el( PanelBody, { title: __( 'Performance' ), initialOpen: false },
 					el( 'p', {}, __( 'Inspect code sizes, CSS loading, and authored image markup for this section.' ) ),
 					el( 'button', { type: 'button', className: 'button button-secondary', onClick: function(event) {
@@ -1587,6 +1641,7 @@
 				return el( Fragment, null,
 					toolbar,
 					inspector,
+					inspectorBottom,
 					libraryModal(),
 					el( 'div', { className: 'md-page-block-preview-wrap is-linked' },
 						el( 'div', { className: 'md-page-block-bar' },
@@ -1643,9 +1698,28 @@
 				);
 			}
 
+			// Visual mode: the section's own HTML, editable element by element.
+			if ( viewMode === 'visual' ) {
+				// The canvas renders first so its Layers, Element and Styles
+				// panels sit above the section settings in the inspector.
+				return el( Fragment, null,
+					toolbar,
+					el( visualApi.Canvas, {
+						attributes: attributes,
+						setAttributes: props.setAttributes,
+						clientId: props.clientId,
+						isSelected: props.isSelected,
+						onEditCode: editCodeAt
+					} ),
+					inspector,
+					inspectorBottom,
+					libraryModal()
+				);
+			}
+
 			// Preview mode
 			if ( viewMode === 'preview' && ! isPrototype && ['Imported section styles','Page Blocks canvas styles'].includes(attributes.name) && ! attributes.content && attributes.css && ! attributes.js ) {
-				return el( Fragment, null, toolbar, inspector,
+				return el( Fragment, null, toolbar, inspector, inspectorBottom,
 					el( 'style', null, attributes.css ),
 					el( 'div', { className: 'md-page-block-style-summary' },
 						el( 'span', { className: 'dashicons dashicons-art', 'aria-hidden': true } ),
@@ -1658,6 +1732,7 @@
 				return el( Fragment, null,
 					toolbar,
 					inspector,
+					inspectorBottom,
 					libraryModal(),
 					el( 'div', { className: 'md-page-block-preview-wrap' },
 						el( 'div', { className: 'md-page-block-bar' },
@@ -1688,6 +1763,7 @@
 			return el( Fragment, null,
 				toolbar,
 				inspector,
+				inspectorBottom,
 				libraryModal(),
 
 				el( 'div', { className: 'md-page-block-editor' },
@@ -1810,6 +1886,16 @@
 		}
 	};
 
+	if ( window.pbb ) {
+		/**
+		 * Filters the Page Block's editor attribute definitions. Mirror any
+		 * attribute added with the gt_pb_register_block_args PHP filter.
+		 *
+		 * @param {Object} attributes Attribute definitions.
+		 */
+		pageBlockSettings.attributes = window.pbb.applyFilters( 'pbb.block.attributes', pageBlockSettings.attributes );
+	}
+
 	registerBlockType( PB_BLOCK_NAME, pageBlockSettings );
 
 	// Legacy alias: same editing experience for un-migrated content, but
@@ -1821,7 +1907,7 @@
 	} );
 	delete legacySettings.transforms;
 	legacySettings.title = __( 'Page Block (legacy)' );
-	legacySettings.supports = { inserter: false };
+	legacySettings.supports = Object.assign( {}, pageBlockSettings.supports, { inserter: false } );
 	registerBlockType( PB_LEGACY_NAME, legacySettings );
 
 	/**
