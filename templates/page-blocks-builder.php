@@ -13,10 +13,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once dirname( __DIR__ ) . '/includes/template-main-attributes.php';
+
 get_header();
 ?>
 
-<main id="main" class="site-main page-blocks-main" role="main">
+<main <?php echo gt_pb_main_attributes( array( 'id' => 'main', 'class' => 'site-main page-blocks-main', 'role' => 'main' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper. ?>>
 	<?php
 	while ( have_posts() ) :
 		the_post();

@@ -12,6 +12,8 @@
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
+
+require_once dirname( __DIR__ ) . '/includes/template-main-attributes.php';
 ?>
 <!doctype html>
 <html <?php language_attributes(); ?>>
@@ -23,7 +25,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 <body <?php body_class( 'page-blocks-full-builder' ); ?>>
 <?php wp_body_open(); ?>
 
-<main id="main" class="page-blocks-main" role="main">
+<main <?php echo gt_pb_main_attributes( array( 'id' => 'main', 'class' => 'page-blocks-main', 'role' => 'main' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper. ?>>
 	<?php
 	while ( have_posts() ) :
 		the_post();
