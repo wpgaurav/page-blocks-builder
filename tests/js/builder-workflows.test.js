@@ -112,9 +112,9 @@ test('hashless recovered drafts stay inspectable and exportable without borrowin
 
 for (const operation of ['add', 'duplicate', 'delete']) test(operation + ' alone marks the document dirty and survives a crash', t => {
 	const b = builder(t, [{ name: 'First' }, { name: 'Second' }]);
-	if (operation === 'add') b.key('n', { ctrlKey: true });
-	if (operation === 'duplicate') b.key('d', { ctrlKey: true });
-	if (operation === 'delete') b.key('Backspace', { ctrlKey: true });
+	if (operation === 'add') b.key('N', { altKey: true, shiftKey: true, code: 'KeyN' });
+	if (operation === 'duplicate') b.key('D', { altKey: true, shiftKey: true, code: 'KeyD' });
+	if (operation === 'delete') b.key('Backspace', { altKey: true, shiftKey: true, code: 'Backspace' });
 	assert.equal(b.control('save-status').textContent, 'Unsaved changes');
 	const event = new b.window.Event('beforeunload', { cancelable: true });
 	b.window.dispatchEvent(event);
@@ -138,7 +138,7 @@ test('recovered native deletions and page settings retain the full save payload'
 	const settings = { postTitle: 'Saved title', postSlug: 'saved-title', postTemplate: 'default-template',
 		availableTemplates: [{ slug: 'default-template', label: 'Default' }, { slug: 'wide', label: 'Wide' }] };
 	const b = builder(t, [native, { name: 'Code' }], { config: settings });
-	b.key('Backspace', { ctrlKey: true });
+	b.key('Backspace', { altKey: true, shiftKey: true, code: 'Backspace' });
 	b.control('page-settings').click();
 	b.control('setting-title').value = 'Recovered title';
 	b.control('setting-slug').value = 'recovered-title';
@@ -161,7 +161,7 @@ test('recovered native deletions and page settings retain the full save payload'
 test('undo restores native deletion accounting and returns to a clean saved document', t => {
 	const native = { kind: 'foreign', blockName: 'core/paragraph', serialized: '<!-- wp:paragraph --><p>Native</p><!-- /wp:paragraph -->' };
 	const b = builder(t, [native, {}]);
-	b.key('Backspace', { ctrlKey: true });
+	b.key('Backspace', { altKey: true, shiftKey: true, code: 'Backspace' });
 	assert.equal(b.draft().removedForeign, 1);
 	b.key('z', { ctrlKey: true });
 	assert.equal(b.control('save-status').textContent, 'All changes saved');
@@ -172,7 +172,7 @@ test('undo restores native deletion accounting and returns to a clean saved docu
 
 test('new edits made during save persist against the hash returned by that save', async t => {
 	const b = builder(t, [{ cssOutput: 'file' }]);
-	b.key('d', { ctrlKey: true });
+	b.key('D', { altKey: true, shiftKey: true, code: 'KeyD' });
 	const request = save(b);
 	b.control('css-defer').click();
 	request.resolve({ success: true, data: { sections: request.sections, contentHash: 'b'.repeat(64) } });
@@ -184,10 +184,10 @@ test('new edits made during save persist against the hash returned by that save'
 
 test('undo after a completed save compares with the newly saved document', async t => {
 	const b = builder(t, [{}]);
-	b.key('d', { ctrlKey: true });
+	b.key('D', { altKey: true, shiftKey: true, code: 'KeyD' });
 	success(save(b));
 	await b.settle();
-	b.key('n', { ctrlKey: true });
+	b.key('N', { altKey: true, shiftKey: true, code: 'KeyN' });
 	assert.equal(b.control('save-status').textContent, 'Unsaved changes');
 	b.key('z', { ctrlKey: true });
 	assert.equal(b.control('save-status').textContent, 'All changes saved');
@@ -213,7 +213,7 @@ test('unavailable local storage does not block saving', async t => {
 
 test('duplicate, reorder, undo and redo carry loading settings with section identity', t => {
 	const b = builder(t, [deferred, { name: 'Inline' }]);
-	b.key('d', { ctrlKey: true });
+	b.key('D', { altKey: true, shiftKey: true, code: 'KeyD' });
 	b.key('ArrowDown', { altKey: true });
 	b.key('z', { ctrlKey: true });
 	b.key('z', { ctrlKey: true, shiftKey: true });
@@ -249,4 +249,83 @@ test('rapid CSS edits coalesce into one pending preview and one draft write', t 
 	assert.equal([...b.timers.values()].filter(x => x.delay === 5000).length, 1);
 	assert.equal(b.draft().sections[0].css, '.last{opacity:0.99}');
 	assert.equal(b.requests.length, 0);
+});
+
+test('code edits are undo steps per burst and a new edit clears redo', t => {
+	const b = builder(t, [{}]);
+	const css = b.control('textarea-css');
+	const type = value => { css.value = value; css.dispatchEvent(new b.window.Event('input', { bubbles: true })); };
+	type('#fixture0{color:blue}');
+	type('#fixture0{color:green}');
+	b.flush(800); // the burst ends
+	type('#fixture0{color:navy}');
+	b.key('z', { ctrlKey: true });
+	assert.equal(css.value, '#fixture0{color:green}');
+	b.key('z', { ctrlKey: true });
+	assert.equal(css.value, '#fixture0{color:red}');
+	b.key('z', { ctrlKey: true, shiftKey: true });
+	assert.equal(css.value, '#fixture0{color:green}');
+	type('#fixture0{color:teal}');
+	// Redo was cleared by the new edit, so it cannot replay older changes.
+	b.key('z', { ctrlKey: true, shiftKey: true });
+	assert.equal(css.value, '#fixture0{color:teal}');
+});
+
+test('browser and text-editing shortcuts no longer add, duplicate or delete sections', t => {
+	const b = builder(t, [{ name: 'First' }, { name: 'Second' }]);
+	b.key('n', { ctrlKey: true });
+	b.key('d', { ctrlKey: true });
+	b.key('Backspace', { ctrlKey: true });
+	b.key('b', { ctrlKey: true });
+	assert.equal(b.control('save-status').textContent, 'All changes saved');
+	b.key('Backspace', { altKey: true, shiftKey: true, code: 'Backspace' });
+	assert.equal(b.window.document.querySelectorAll('[data-action="select"]').length, 1);
+	const notice = b.window.document.querySelector('.md-pb-snackbar');
+	assert.match(notice.textContent, /Deleted First/);
+	notice.querySelector('[data-role="snackbar-undo"]').click();
+	assert.equal(b.window.document.querySelectorAll('[data-action="select"]').length, 2);
+	b.control('shortcuts').click();
+	const sheet = b.window.document.getElementById('md-pb-shortcuts-overlay').textContent;
+	assert.match(sheet, /Undo/);
+	assert.match(sheet, /Redo/);
+	assert.doesNotMatch(sheet, /Ctrl\+N|Ctrl\+D|Ctrl\+B|Ctrl\+Backspace/);
+});
+
+test('a recovered draft that matches the saved page is dropped without asking', t => {
+	const asked = [];
+	const content = '<section id="fixture0">Section</section>';
+	const b = builder(t, [{}], {
+		draft: { version: 3, contentHash: 'b'.repeat(64), sections: [{ uid: 'pb-section0', name: 'Section 0', content: content, css: '#fixture0{color:red}' }] },
+		beforeInit: window => { window.confirm = message => { asked.push(message); return true; }; }
+	});
+	assert.deepEqual(asked, []);
+	assert.equal(b.window.localStorage.getItem(b.draftKey), null);
+	assert.equal(b.control('save-status').textContent, 'All changes saved');
+	assert.equal(b.window.document.querySelector('.md-pb-draft-notice'), null);
+});
+
+test('an outdated draft can be dismissed or discarded from its notice', t => {
+	const b = builder(t, [{}], { draft: { version: 3, contentHash: 'b'.repeat(64), sections: [{ uid: 'pb-old', name: 'Old', content: '<section id="old">Draft</section>' }] } });
+	const notice = b.window.document.querySelector('.md-pb-draft-notice');
+	assert.match(notice.textContent, /newer version of this page has been saved/);
+	notice.querySelector('[data-role="draft-dismiss"]').click();
+	assert.equal(b.window.document.querySelector('.md-pb-draft-notice'), null);
+	assert.match(b.control('save-status').textContent, /older version/);
+	// Discarding returns to the saved page and its hash.
+	b.window.localStorage.setItem('probe', '1');
+	const recovered = builder(t, [{}], { draft: { version: 3, contentHash: 'b'.repeat(64), sections: [{ uid: 'pb-old', name: 'Old', content: '<section id="old">Draft</section>' }] } });
+	recovered.window.document.querySelector('[data-role="draft-discard"]').click();
+	assert.equal(recovered.window.localStorage.getItem(recovered.draftKey), null);
+	assert.match(recovered.control('textarea-html').value, /fixture0/);
+	assert.equal(save(recovered).form.get('content_hash'), 'a'.repeat(64));
+});
+
+test('without an API key the assistant cannot send and says where to add one', t => {
+	const b = builder(t, [{}], { config: { aiModels: [{ id: 'gpt', label: 'GPT', provider: 'openai' }], aiEndpoint: '/ai', aiAction: 'ai', canManageLibrary: true, saveEndpoint: 'https://builder.test/wp-admin/admin-ajax.php' } });
+	assert.equal(b.control('ai-generate').disabled, true);
+	assert.equal(b.control('ai-input').disabled, true);
+	const link = b.window.document.querySelector('.md-pb-ai-key-notice a');
+	assert.equal(link.getAttribute('href'), 'https://builder.test/wp-admin/admin.php?page=gt_pb_settings');
+	assert.equal(b.control('ai-new-chat').getAttribute('aria-label'), 'Start a new AI chat');
+	assert.equal(b.control('ai-close').getAttribute('aria-label'), 'Close AI Assistant');
 });

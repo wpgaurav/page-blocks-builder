@@ -12,6 +12,7 @@
 		style.textContent = '.pb-canvas-box{position:fixed;z-index:2147483000;pointer-events:none;border:2px solid #3858e9;box-sizing:border-box}.pb-canvas-tools{position:absolute;left:-2px;bottom:calc(100% + 6px);display:flex;gap:2px;background:#fff;border:1px solid #dcdcde;border-radius:5px;box-shadow:0 4px 16px #0002;padding:3px;font:12px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;white-space:nowrap}.pb-canvas-tools button,.pb-canvas-resize{all:unset;box-sizing:border-box;pointer-events:auto;cursor:pointer;display:flex;align-items:center;gap:5px;color:#1e1e1e;padding:5px 7px;border-radius:3px;font:12px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif}.pb-canvas-tools button:hover{background:#f0f3ff}.pb-canvas-tools svg{width:15px;height:15px;flex-shrink:0}.pb-canvas-tools button:focus-visible{outline:2px solid #3858e9}.pb-canvas-resize{position:absolute;right:-6px;bottom:-6px;width:10px;height:10px;background:#fff;border:2px solid #3858e9;padding:0;cursor:nwse-resize}.pb-canvas-guide{position:absolute;background:#e74b79;pointer-events:none;z-index:2147482000}.pb-canvas-grid .pb-freeform{background-image:linear-gradient(to right,#3858e912 1px,transparent 1px),linear-gradient(to bottom,#3858e912 1px,transparent 1px);background-size:24px 24px}.pb-freeform:empty{min-height:240px}.pb-canvas-box[hidden],.pb-canvas-tools button[hidden],.pb-canvas-resize[hidden]{display:none}';
 		document.head.appendChild(style);
 		style.textContent += '.pb-canvas-tools{max-width:calc(100vw - 16px);flex-wrap:wrap;box-sizing:border-box;pointer-events:auto}.pb-canvas-tools button{min-height:30px}.pb-canvas-resize{right:-12px;bottom:-12px;width:24px;height:24px;background:transparent;border:0;display:grid;place-items:center}.pb-canvas-resize:after{content:"";width:8px;height:8px;background:#fff;border:2px solid #3858e9}.pb-canvas-resize:focus-visible{outline:2px solid #3858e9}.pb-canvas-tools button:disabled{opacity:.45;pointer-events:none}@media(max-width:480px){.pb-canvas-tools button span{display:none}.pb-canvas-tools button{min-width:36px;min-height:36px;justify-content:center}}@media(pointer:coarse){.pb-canvas-tools button{min-width:44px;min-height:44px}.pb-canvas-resize{width:44px;height:44px;right:-22px;bottom:-22px}}';
+		style.textContent += '.pb-canvas-tools button span{display:none}.pb-canvas-tools button{padding:5px}.pb-canvas-hint{align-self:center;padding:0 6px;color:#50575e;font:12px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;white-space:nowrap}.pb-canvas-hint[hidden]{display:none}';
 		style.textContent += '.pb-canvas-tools [data-pb-move]{cursor:grab;touch-action:none}.pb-canvas-resize{touch-action:none}.pb-canvas-insertion{position:fixed;z-index:2147483001;pointer-events:none;background:#3858e9;border-radius:2px;box-shadow:0 0 0 2px #fff}.pb-canvas-insertion:before{content:"";position:absolute;left:-3px;top:-3px;width:8px;height:8px;border:2px solid #3858e9;border-radius:50%;background:#fff;box-sizing:border-box}.pb-canvas-drag-label{position:fixed;z-index:2147483002;pointer-events:none;padding:6px 9px;border:1px solid #3858e9;border-radius:5px;background:#3858e9;color:#fff;box-shadow:0 3px 12px #0002;font:12px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;white-space:nowrap;max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis}.pb-canvas-insertion[hidden]{display:none}';
 		function clipboardTarget(event) { var node=event.target;return window.__pbCanvasVisual && !editing && !gesture && !(node && (node.isContentEditable || node.closest && node.closest('input,textarea,select,[contenteditable="true"]'))); }
 		document.addEventListener('keydown',function(event){if(!clipboardTarget(event) || !(event.metaKey||event.ctrlKey) || event.altKey)return;var key=event.key.toLowerCase();if((key==='c'||key==='x') && selected && !window.getSelection().toString()){event.preventDefault();event.stopPropagation();send(Object.assign({type:'pb_canvas_clipboard',action:key==='x'?'cut':'copy'},ref(selected)));}});
@@ -58,6 +59,8 @@
 		}
 		function position() {
 			if (!selected || !selected.isConnected || !window.__pbCanvasVisual) { if (box) box.hidden = true; return; }
+			// Code-section selections are drawn by the element panels (Visual mode).
+			if (window.__pbCodeSelectionExternal && !editing && !nativeNode(selected)) { if (box) box.hidden = true; return; }
 			var rect = (gesture && gesture.ghost ? gesture.ghost : selected).getBoundingClientRect();
 			if (rect.bottom <= 0 || rect.top >= window.innerHeight || rect.right <= 0 || rect.left >= window.innerWidth) { box.hidden = true; return; }
 			var canArrange = !!draggable(selected) && window.innerWidth > 768;
@@ -68,7 +71,9 @@
 			box.hidden = false;
 			Object.assign(box.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' });
 			var width = toolbar.offsetWidth, height = toolbar.offsetHeight, gap = 8;
-			var left = Math.max(gap,Math.min(rect.left,window.innerWidth - width - gap));
+			// Right-aligned and compact, so it covers as little of the content
+			// above the element as possible.
+			var left = Math.max(gap,Math.min(rect.right - width,window.innerWidth - width - gap));
 			var top = rect.top - height - gap;
 			if (top < gap) top = rect.bottom + gap;
 			top = Math.max(gap,Math.min(top,window.innerHeight - height - gap));
@@ -98,10 +103,12 @@
 				button('Edit', 'click', function() { if (!startEditing(selected) && selected) send(Object.assign({ type: 'pb_canvas_inspect' }, ref(selected))); }).dataset.pbEdit = '1';
 				var duplicate = button('Duplicate', 'copy', function() { if (selected) send(Object.assign({ type: 'pb_canvas_action', action: 'duplicate' }, ref(selected))); }); duplicate.dataset.pbNativeAction = '1'; duplicate.dataset.pbAction='duplicate';
 				button('Delete', 'trash', function() { if (selected) send(Object.assign({ type: 'pb_canvas_action', action: 'delete' }, ref(selected))); }).dataset.pbNativeAction = '1';
+				var hint = document.createElement('span'); hint.className = 'pb-canvas-hint'; hint.hidden = true; hint.textContent = 'Enter or click away to keep · Esc to cancel'; hint.setAttribute('role','status'); toolbar.appendChild(hint);
 				var resize = document.createElement('button'); resize.type = 'button'; resize.className = 'pb-canvas-resize'; resize.title = 'Resize element'; resize.setAttribute('aria-label', 'Resize element'); resize.addEventListener('pointerdown', function(e) { start(e, true); });
 				box.append(toolbar, resize); document.body.appendChild(box);
 			}
 			Array.from(box.querySelectorAll('[data-pb-format]')).forEach(function(b) { b.hidden = !editing; });
+			var hintNode = box.querySelector('.pb-canvas-hint'); if (hintNode) hintNode.hidden = !editing;
 			var editButton = box.querySelector('[data-pb-edit]'), editLabel = editable(node) ? 'Edit text' : 'Inspect';
 			editButton.setAttribute('aria-label',editLabel); editButton.title = editLabel; editButton.querySelector('span').textContent = editLabel;
 			Array.from(box.querySelectorAll('[data-pb-native-action]')).forEach(function(b) { b.disabled = !!editing; });
@@ -337,8 +344,9 @@
 			if (m.type === 'pb_canvas_select_source' && Array.isArray(m.path) && m.path.length) {
 				var found=document.querySelector('[data-pb-section="' + m.sectionUid + '"][data-pb-root-index="' + m.path[0] + '"]');
 				for (var i=1;found && i<m.path.length;i++) found=found.children[m.path[i]];
-				if (found && found.tagName.toLowerCase() === m.tagName) select(found,window.__pbCanvasVisual);
-				else { select(null,false); send({type:'pb_canvas_clear'}); }
+				// quiet: the parent already owns this selection (Visual mode panels).
+				if (found && found.tagName.toLowerCase() === m.tagName) select(found,window.__pbCanvasVisual && !m.quiet);
+				else { select(null,false); if (!m.quiet) send({type:'pb_canvas_clear'}); }
 			}
 		});
 		window.addEventListener('scroll', function() { if (gesture && gesture.active) paintGesture(gesture); queuePosition(); }, true); window.addEventListener('resize', function() { queuePosition(); send({type:'pb_canvas_viewport',width:window.innerWidth}); });

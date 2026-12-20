@@ -200,25 +200,86 @@
 		sidebar.classList.add('has-outline');
 		list.setAttribute('aria-label', 'Sections in page order');
 
-		var size = 300;
+		// Without a stored height the outline sizes to its rows, up to about a
+		// third of the sidebar (CSS). Dragging the separator sets the limit.
+		var size = 0;
 		var storageKey = 'gt-pb-outline-height-' + options.userId;
 		try {
 			var stored = Number(win.localStorage.getItem(storageKey));
-			if (stored >= 120 && stored <= 640) size = stored;
+			if (stored >= 68 && stored <= 640) size = stored;
 		} catch (error) {}
 		function resize(value, persist) {
-			size = Math.max(120, Math.min(640, Math.round(value)));
+			size = Math.max(68, Math.min(640, Math.round(value)));
 			sidebar.style.setProperty('--pb-outline-height', size + 'px');
-			separator.setAttribute('aria-valuemin', '120');
+			separator.setAttribute('aria-valuemin', '68');
 			separator.setAttribute('aria-valuemax', '640');
 			separator.setAttribute('aria-valuenow', String(size));
 			if (persist) try { win.localStorage.setItem(storageKey, String(size)); } catch (error) {}
 		}
-		resize(size, false);
+		if (size) resize(size, false);
+		else {
+			separator.setAttribute('aria-valuemin', '68');
+			separator.setAttribute('aria-valuemax', '640');
+		}
+
+		// The sidebar's width, from its inner edge.
+		var shell = sidebar.closest('.md-pb-shell');
+		var widthKey = 'gt-pb-sidebar-width-' + options.userId;
+		var widthHandle = element('div', 'md-pb-sidebar-resize');
+		widthHandle.setAttribute('role', 'separator');
+		widthHandle.setAttribute('aria-orientation', 'vertical');
+		widthHandle.setAttribute('aria-label', 'Resize sidebar');
+		widthHandle.setAttribute('aria-valuemin', '260');
+		widthHandle.setAttribute('aria-valuemax', '560');
+		widthHandle.tabIndex = 0;
+		sidebar.appendChild(widthHandle);
+		function sidebarWidth(value, persist) {
+			if (!shell) return;
+			var width = Math.max(260, Math.min(560, Math.round(value)));
+			shell.style.setProperty('--pb-sidebar-user-width', width + 'px');
+			widthHandle.setAttribute('aria-valuenow', String(width));
+			if (persist) try { win.localStorage.setItem(widthKey, String(width)); } catch (error) {}
+			win.dispatchEvent(new win.Event('resize'));
+		}
+		try {
+			var storedWidth = Number(win.localStorage.getItem(widthKey));
+			if (storedWidth >= 260 && storedWidth <= 560) sidebarWidth(storedWidth, false);
+		} catch (error) {}
+		var widthDrag = null;
+		widthHandle.addEventListener('pointerdown', function(event) {
+			if (event.button !== 0) return;
+			widthDrag = { x: event.clientX, width: sidebar.getBoundingClientRect().width };
+			widthHandle.classList.add('is-dragging');
+			if (widthHandle.setPointerCapture) widthHandle.setPointerCapture(event.pointerId);
+			event.preventDefault();
+		});
+		widthHandle.addEventListener('pointermove', function(event) {
+			// The sidebar sits on the right: dragging left makes it wider.
+			if (widthDrag) sidebarWidth(widthDrag.width + widthDrag.x - event.clientX, false);
+		});
+		['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function(type) {
+			widthHandle.addEventListener(type, function() {
+				if (!widthDrag) return;
+				widthDrag = null;
+				widthHandle.classList.remove('is-dragging');
+				sidebarWidth(sidebar.getBoundingClientRect().width, true);
+			});
+		});
+		widthHandle.addEventListener('keydown', function(event) {
+			if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+			event.preventDefault();
+			sidebarWidth(sidebar.getBoundingClientRect().width + (event.key === 'ArrowLeft' ? 16 : -16), true);
+		});
+		widthHandle.addEventListener('dblclick', function() {
+			if (shell) shell.style.removeProperty('--pb-sidebar-user-width');
+			try { win.localStorage.removeItem(widthKey); } catch (error) {}
+			win.dispatchEvent(new win.Event('resize'));
+		});
 		separator.addEventListener('keydown', function(event) {
 			if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
 			event.preventDefault();
-			resize(event.key === 'Home' ? 120 : event.key === 'End' ? 640 : size + (event.key === 'ArrowUp' ? -16 : 16), true);
+			var current = size || list.getBoundingClientRect().height || 300;
+			resize(event.key === 'Home' ? 68 : event.key === 'End' ? 640 : current + (event.key === 'ArrowUp' ? -16 : 16), true);
 		});
 		var drag = null;
 		separator.addEventListener('pointerdown', function(event) {

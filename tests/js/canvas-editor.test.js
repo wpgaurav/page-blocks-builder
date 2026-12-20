@@ -109,3 +109,16 @@ test('mobile style rules remain after tablet overrides regardless of edit order'
 	css=canvas.setRule(css,'pb-node-a','.pb-node-a.pb-node-a','font-size','','tablet');
 	assert.ok(css.startsWith(authored));assert.doesNotMatch(css,/max-width:768px/);assert.equal(canvas.ruleValue(css,'pb-node-a','font-size','mobile'),'20px');
 });
+
+test('inspector CSS follows the section formatting and repeated edits add no blank lines', () => {
+	const oneLine = '.hero{color:red}\n.card{padding:4px}';
+	let css = canvas.setRule(oneLine,'pb-node-a','.pb-node-a','color','#123456','desktop');
+	css = canvas.setRule(css,'pb-node-a','.pb-node-a','color','#654321','desktop');
+	css = canvas.setRule(css,'pb-node-a','.pb-node-a','color','#abcdef','desktop');
+	assert.equal(css, oneLine + '\n/* pb-visual:pb-node-a-desktop-color:start */.pb-node-a{color:#abcdef}/* pb-visual:pb-node-a-desktop-color:end */');
+	const blocks = '.hero {\n\tcolor: red;\n}';
+	const multi = canvas.setRule(blocks,'pb-node-a','.pb-node-a','padding','24px','mobile');
+	assert.match(multi, /@media \(max-width: 480px\) \{\n\t\.pb-node-a \{\n\t\tpadding:24px !important;\n\t\}\n\}/);
+	assert.equal(canvas.ruleValue(multi,'pb-node-a','padding','mobile'),'24px');
+	assert.equal(canvas.setRule(multi,'pb-node-a','.pb-node-a','padding','','mobile'), blocks);
+});

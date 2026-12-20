@@ -33,6 +33,16 @@
 		return el( 'span', { className: 'gt-pb-ui-icon pbv-icon', 'data-icon': name, 'aria-hidden': true } );
 	}
 
+	// The last "show code" request already handled, so remounting the panel
+	// (selecting a block again) doesn't steal focus.
+	var consumedFocus = 0;
+	// Flush functions of mounted panels: write pending typing now.
+	var flushers = [];
+
+	function flushAll() {
+		flushers.slice().forEach( function ( fn ) { fn(); } );
+	}
+
 	function host() {
 		var node = document.getElementById( 'pbv-dock-host' );
 		if ( node ) {
@@ -66,7 +76,29 @@
 		var marks = useRef( [] );
 		var latest = useRef( props );
 		var fromCursor = useRef( false );
+		var lastCursorPath = useRef( '' );
 		latest.current = props;
+
+		function flushPane( key ) {
+			if ( ! pending.current[ key ] ) return;
+			clearTimeout( timers.current[ key ] );
+			pending.current[ key ] = false;
+			var pane = PANES.filter( function ( p ) { return p.key === key; } )[ 0 ];
+			var cm = editors.current[ key ];
+			var area = areas.current[ key ];
+			var update = {};
+			update[ pane.attr ] = cm ? cm.getValue() : ( area ? area.value : '' );
+			latest.current.setAttributes( update );
+		}
+
+		useEffect( function () {
+			var fn = function () { PANES.forEach( function ( p ) { flushPane( p.key ); } ); };
+			flushers.push( fn );
+			return function () {
+				var at = flushers.indexOf( fn );
+				if ( at !== -1 ) flushers.splice( at, 1 );
+			};
+		}, [] );
 
 		// Create the three editors once.
 		useEffect( function () {
@@ -94,6 +126,9 @@
 					return;
 				}
 				cm.setSize( null, '100%' );
+				// Leaving the code (for example to click the canvas) writes it
+				// at once, before a visual edit can be based on older code.
+				cm.on( 'blur', function () { flushPane( pane.key ); } );
 				cm.on( 'change', function ( editor, change ) {
 					if ( change.origin === 'setValue' ) return;
 					pending.current[ pane.key ] = true;
@@ -110,7 +145,9 @@
 						if ( ! editor.hasFocus() || pending.current.html ) return;
 						var tree = T.parse( editor.getValue() );
 						var node = T.nodeAt( tree, editor.indexFromPos( editor.getCursor() ) );
-						if ( node ) {
+						var key = node ? node.path.join( '.' ) : '';
+						if ( node && key !== lastCursorPath.current ) {
+							lastCursorPath.current = key;
 							fromCursor.current = true;
 							latest.current.onSelectPath( node.path, node.tag );
 						}
@@ -185,7 +222,8 @@
 		// Place the cursor where a "show code" action asked for.
 		useEffect( function () {
 			var focus = props.focus;
-			if ( ! focus ) return;
+			if ( ! focus || focus.at <= consumedFocus ) return;
+			consumedFocus = focus.at;
 			var cm = editors.current[ focus.tab ];
 			if ( ! cm ) return;
 			var pos = cm.posFromIndex( focus.offset || 0 );
@@ -198,23 +236,33 @@
 			Object.keys( editors.current ).forEach( function ( key ) { editors.current[ key ].refresh(); } );
 		}, [ height ] );
 
+		// Pointer capture keeps the drag working over the editor iframe.
 		function startResize( event ) {
+			if ( event.button !== 0 ) return;
 			event.preventDefault();
+			var handle = event.currentTarget;
 			var startY = event.clientY;
 			var startH = height;
 			var max = Math.round( window.innerHeight * 0.75 );
+			var id = event.pointerId;
 			function move( e ) {
 				setHeight( Math.max( 160, Math.min( max, startH + startY - e.clientY ) ) );
 			}
 			function up() {
-				document.removeEventListener( 'mousemove', move );
-				document.removeEventListener( 'mouseup', up );
+				handle.removeEventListener( 'pointermove', move );
+				handle.removeEventListener( 'pointerup', up );
+				handle.removeEventListener( 'pointercancel', up );
+				handle.removeEventListener( 'lostpointercapture', up );
+				try { handle.releasePointerCapture( id ); } catch ( e ) {}
 				try {
 					window.localStorage.setItem( 'gtPbDockHeight', String( heightRef() ) );
 				} catch ( e ) {}
 			}
-			document.addEventListener( 'mousemove', move );
-			document.addEventListener( 'mouseup', up );
+			try { handle.setPointerCapture( id ); } catch ( e ) {}
+			handle.addEventListener( 'pointermove', move );
+			handle.addEventListener( 'pointerup', up );
+			handle.addEventListener( 'pointercancel', up );
+			handle.addEventListener( 'lostpointercapture', up );
 		}
 
 		var heightNow = useRef( height );
@@ -231,7 +279,7 @@
 					'aria-orientation': 'horizontal',
 					'aria-label': __( 'Resize the code panel', TD ),
 					tabIndex: 0,
-					onMouseDown: startResize,
+					onPointerDown: startResize,
 					onKeyDown: function ( event ) {
 						if ( event.key === 'ArrowUp' ) setHeight( Math.min( Math.round( window.innerHeight * 0.75 ), height + 24 ) );
 						if ( event.key === 'ArrowDown' ) setHeight( Math.max( 160, height - 24 ) );
@@ -273,5 +321,5 @@
 		);
 	}
 
-	window.gtPbVisualDock = { Dock: Dock };
+	window.gtPbVisualDock = { Dock: Dock, flush: flushAll };
 } )( window.wp );

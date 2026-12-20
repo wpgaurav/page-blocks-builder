@@ -121,12 +121,12 @@
 	if ( wp.data && wp.data.createReduxStore && wp.data.register && ! wp.data.select( STORE ) ) {
 		wp.data.register( wp.data.createReduxStore( STORE, {
 			reducer: function ( state, action ) {
-				state = state || { clientId: null, path: null, tag: null, dock: { open: dockDefault(), focus: null } };
+				state = state || { clientId: null, path: null, tag: null, fingerprint: null, dock: { open: dockDefault(), focus: null } };
 				switch ( action.type ) {
 					case 'SELECT_ELEMENT':
-						return Object.assign( {}, state, { clientId: action.clientId, path: action.path, tag: action.tag } );
+						return Object.assign( {}, state, { clientId: action.clientId, path: action.path, tag: action.tag, fingerprint: action.fingerprint } );
 					case 'CLEAR_ELEMENT':
-						return action.clientId && action.clientId !== state.clientId ? state : Object.assign( {}, state, { clientId: null, path: null, tag: null } );
+						return action.clientId && action.clientId !== state.clientId ? state : Object.assign( {}, state, { clientId: null, path: null, tag: null, fingerprint: null } );
 					case 'SET_DOCK':
 						rememberDock( action.open );
 						return Object.assign( {}, state, { dock: { open: action.open, focus: action.focus || null } } );
@@ -134,8 +134,11 @@
 				return state;
 			},
 			actions: {
-				selectElement: function ( clientId, path, tag ) {
-					return { type: 'SELECT_ELEMENT', clientId: clientId, path: Array.isArray( path ) ? path.slice() : null, tag: tag || null };
+				// fingerprint: tag, id and classes of the element, so a path that
+				// later resolves to a different element (undo, code edits) is
+				// recognised as stale.
+				selectElement: function ( clientId, path, tag, fingerprint ) {
+					return { type: 'SELECT_ELEMENT', clientId: clientId, path: Array.isArray( path ) ? path.slice() : null, tag: tag || null, fingerprint: fingerprint || null };
 				},
 				clearElement: function ( clientId ) {
 					return { type: 'CLEAR_ELEMENT', clientId: clientId || null };
@@ -170,9 +173,18 @@
 		doAction: hooks.doAction,
 		registerControl: registerControl,
 		registerElementAction: registerElementAction,
+		// Run a callback once the API exists. Scripts that load after
+		// gt-pb-api can call it directly; this also works from earlier code.
+		ready: function ( callback ) {
+			if ( typeof callback === 'function' ) callback( window.pbb );
+		},
 		getControls: function ( ctx ) { return ctx ? visible( controls, ctx ) : controls.slice(); },
 		getElementActions: function ( ctx ) { return ctx ? visible( elementActions, ctx ) : elementActions.slice(); }
 	};
 
 	hooks.doAction( 'pbb.api.ready', window.pbb );
+	// Scripts that ran before this file can queue callbacks in window.pbbReady.
+	( Array.isArray( window.pbbReady ) ? window.pbbReady : [] ).forEach( function ( fn ) {
+		if ( typeof fn === 'function' ) fn( window.pbb );
+	} );
 } )( window.wp );

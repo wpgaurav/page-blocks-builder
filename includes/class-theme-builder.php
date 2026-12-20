@@ -108,6 +108,29 @@ class gt_pb_theme_builder {
 	}
 
 	/**
+	 * Published positioned blocks whose display conditions match this
+	 * request, across every hook position and theme region. Lets <head>
+	 * code see what will render later in the page.
+	 *
+	 * @since 4.4.0
+	 * @return array<int,object>
+	 */
+	public function matching_positioned_blocks(): array {
+		if ( is_admin() ) {
+			return array();
+		}
+		$matched = array();
+		foreach ( $this->positioned_blocks() as $blocks ) {
+			foreach ( $blocks as $block ) {
+				if ( $this->matches_conditions( $block ) ) {
+					$matched[] = $block;
+				}
+			}
+		}
+		return $matched;
+	}
+
+	/**
 	 * Hook positioned blocks into their actions/filters on the front end.
 	 */
 	public function wire_hooks(): void {

@@ -32,6 +32,9 @@ __release-*
 SECURITY.md
 /docs
 
+# The example add-on is for developers; it ships through the repository.
+/examples
+
 # Agent/editor working directories.
 .claude
 .vscode

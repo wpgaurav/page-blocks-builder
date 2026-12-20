@@ -40,6 +40,42 @@
 		return String( api.applyFilters( 'pbb.layers.label', T.label( node ), nodeInfo( node ) ) );
 	}
 
+	/** Tag, id and sorted classes: identifies an element across edits. */
+	function fingerprint( node ) {
+		if ( ! node ) return null;
+		var cls = ( T.getAttribute( node, 'class' ) || '' ).trim().split( /\s+/ ).filter( Boolean ).sort().join( '.' );
+		return node.tag + '#' + ( T.getAttribute( node, 'id' ) || '' ) + '.' + cls;
+	}
+
+	/** { tag, fingerprint } of the element at a path in some HTML. */
+	function describe( html, path ) {
+		var node = path ? T.findByPath( T.parse( String( html || '' ) ), path ) : null;
+		return node ? { tag: node.tag, fingerprint: fingerprint( node ) } : { tag: null, fingerprint: null };
+	}
+
+	var SCRIPT_URL = /^[\s\u0000-\u001f]*(?:j|&#0*106;?|&#x0*6a;?)/i;
+
+	/**
+	 * Whether an element or anything inside it carries script: event
+	 * handler attributes, javascript: URLs or srcdoc. The canvas copy
+	 * neutralises these, so text editing there would drop them from the
+	 * source; such elements are edited in code instead.
+	 */
+	function hasScript( node ) {
+		var found = false;
+		( function walk( n ) {
+			if ( found || ! n || n.type !== 'element' ) return;
+			( n.attrs || [] ).forEach( function ( a ) {
+				var v = String( a.value || '' ).replace( /[\s\u0000-\u001f]+/g, '' ).toLowerCase();
+				if ( /^on/.test( a.name ) || a.name === 'srcdoc' || ( /^(href|src|action|formaction|xlink:href|data|to|from|values)$/.test( a.name ) && ( /^javascript:/.test( v ) || ( /^(&#|&colon)/.test( v ) && SCRIPT_URL.test( a.value ) ) ) ) ) {
+					found = true;
+				}
+			} );
+			( n.children || [] ).forEach( walk );
+		} )( node );
+		return found;
+	}
+
 	/**
 	 * Open the media library for one image. Calls done( image ) with
 	 * { id, url, alt, width, height, full } for the large size, or full when
@@ -249,5 +285,13 @@
 		};
 	}
 
-	window.gtPbVisualContext = { create: create, nodeInfo: nodeInfo, labelFor: labelFor, pickImage: pickImage };
+	/**
+	 * Renders an extension control as its own component, so a control that
+	 * uses hooks keeps a stable hook order when others appear or disappear.
+	 */
+	function ControlHost( props ) {
+		return props.def.render( props.ctx ) || null;
+	}
+
+	window.gtPbVisualContext = { ControlHost: ControlHost, create: create, nodeInfo: nodeInfo, labelFor: labelFor, pickImage: pickImage, fingerprint: fingerprint, describe: describe, hasScript: hasScript };
 } )( window.wp );

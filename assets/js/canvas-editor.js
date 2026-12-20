@@ -69,7 +69,7 @@
 		if (!key) return '';
 		var start = '/* pb-visual:' + key + '-' + viewport + '-' + property + ':start */', a = css.indexOf(start);
 		if (a < 0) return '';
-		var b = css.indexOf(':end */',a), match = css.slice(a,b).match(new RegExp('\\{' + property + ':([^}]+)\\}'));
+		var b = css.indexOf(':end */',a), match = css.slice(a,b).match(new RegExp('\\{\\s*' + property + ':\\s*([^;}]+?)\\s*;?\\s*\\}'));
 		return match ? match[1].replace(/\s*!important\s*$/i,'') : '';
 	}
 	function editPlainText(html, value, doc) {
@@ -117,20 +117,38 @@
 		if (property === 'text-align') return /^(left|center|right|start|end)$/.test(value);
 		return /^(auto|0|var\(--[a-z0-9_-]+\)|-?\d+(?:\.\d+)?(?:px|rem|em|%|vw|vh)(?:\s+(?:0|-?\d+(?:\.\d+)?(?:px|rem|em|%|vw|vh))){0,3})$/i.test(value);
 	}
+	// Authored CSS written one rule per line keeps that shape; only CSS that
+	// already spreads declarations over several lines gets block formatting.
+	function multilineCss(css) {
+		var authored = String(css || '').replace(/\/\* pb-visual:[a-z0-9-]+:start \*\/[\s\S]*?\/\* pb-visual:[a-z0-9-]+:end \*\//g, '');
+		return /\{[ \t]*\n/.test(authored);
+	}
 	function setRule(css, key, selector, property, value, viewport) {
 		if (!/^pb-node-[a-z0-9]+$/.test(key) || !/^(color|background-color|font-size|padding|margin|max-width|border-radius|text-align)$/.test(property) || !styleValue(property, value)) return null;
 		var marker = key + '-' + viewport + '-' + property;
 		var start = '/* pb-visual:' + marker + ':start */', end = '/* pb-visual:' + marker + ':end */';
+		var multiline = multilineCss(css);
 		var a = css.indexOf(start), b = a < 0 ? -1 : css.indexOf(end, a);
-		if (a >= 0 && b >= 0) css = css.slice(0, a) + css.slice(b + end.length);
+		if (a >= 0 && b >= 0) {
+			// Take the line break that introduced the rule with it, so repeated
+			// edits do not leave a growing run of blank lines.
+			var from = a, to = b + end.length;
+			if (css.charAt(from - 1) === '\n') from--;
+			else if (css.charAt(to) === '\n') to++;
+			css = css.slice(0, from) + css.slice(to);
+		}
 		if (!value) return css;
 		// Responsive declarations must override a block's own inline base style.
-		var rule = selector + '{' + property + ':' + value + (viewport !== 'desktop' ? ' !important' : '') + '}';
-		if (viewport !== 'desktop') rule = '@media(max-width:' + (viewport === 'tablet' ? '768' : '480') + 'px){' + rule + '}';
-		var snippet = '\n' + start + '\n' + rule + '\n' + end;
+		var declaration = property + ':' + value + (viewport !== 'desktop' ? ' !important' : '');
+		var rule = multiline ? selector + ' {\n\t' + declaration + ';\n}' : selector + '{' + declaration + '}';
+		if (viewport !== 'desktop') rule = multiline
+			? '@media (max-width: ' + (viewport === 'tablet' ? '768' : '480') + 'px) {\n\t' + rule.replace(/\n/g, '\n\t') + '\n}'
+			: '@media(max-width:' + (viewport === 'tablet' ? '768' : '480') + 'px){' + rule + '}';
+		var snippet = multiline ? start + '\n' + rule + '\n' + end : start + rule + end;
 		// Keep narrower overrides last, regardless of which screen was edited last.
 		var order = ['desktop','tablet','mobile'], before = css.length;
 		order.slice(order.indexOf(viewport) + 1).forEach(function(scope) { var at = css.indexOf('/* pb-visual:' + key + '-' + scope + '-' + property + ':start */'); if (at >= 0) before = Math.min(before,at); });
+		if (before >= css.length) return css + (css && css.charAt(css.length - 1) !== '\n' ? '\n' : '') + snippet;
 		return css.slice(0,before) + snippet + '\n' + css.slice(before);
 	}
 	function createSection(api, layout, kind, placement) {
@@ -153,7 +171,10 @@
 		var rail = doc.createElement('div'); rail.className = 'pb-canvas-rail'; rail.setAttribute('aria-label','Canvas tools'); (options.canvas.querySelector('.md-pb-canvas-toolbar') || options.canvas).appendChild(rail);
 		var widthNote=doc.createElement('span'); widthNote.className='pb-canvas-size'; widthNote.title='Actual canvas width. Freeform arrangement needs more than 768px.'; var viewportControls=options.canvas.querySelector('.md-pb-viewport-controls'); if (viewportControls) viewportControls.prepend(widthNote);
 		var status = doc.createElement('div'); status.className = 'pb-canvas-notice'; status.setAttribute('role','status'); status.hidden = true; options.canvas.appendChild(status);
-		var palette = doc.createElement('div'); palette.className = 'pb-canvas-palette'; palette.hidden = true; options.canvas.appendChild(palette);
+		var palette = doc.createElement('div'); palette.className = 'pb-canvas-palette'; palette.hidden = true;
+		// The navigator opens Add from the top bar. Inside the canvas the menu
+		// vanished with it whenever the canvas was hidden (Code layouts).
+		((navigatorMode && options.canvas.closest && options.canvas.closest('.md-pb-shell')) || options.canvas).appendChild(palette);
 		var welcome=doc.createElement('div');welcome.className='pb-canvas-welcome';welcome.hidden=true;welcome.innerHTML='<h2>Start your page</h2><p>Choose a starting section, then click anything on the canvas to make it yours.</p>';var welcomeActions=doc.createElement('div');welcomeActions.className='pb-canvas-welcome-actions';welcomeActions.append(button('Choose a section','plus',function() { showPalette(true); }),button('Start blank','layout',function() { newSection('blank'); }));welcome.appendChild(welcomeActions);options.canvas.appendChild(welcome);
 		var previewControl, scopeControl, scopeCue, scopePreview;
 		function updateResponsiveControls() {
@@ -555,15 +576,32 @@
 			input.parentElement.hidden=true; var bar=doc.createElement('div'); bar.className='pb-canvas-icon-choices';bar.setAttribute('role','group');bar.setAttribute('aria-label',label);
 			choices.forEach(function(choice) { var b=button(choice[1],choice[2],function() { var before=input.value;input.value=choice[0];input.dispatchEvent(new win.Event('change',{bubbles:true}));if (input.getAttribute('aria-invalid') === 'true') input.value=before;Array.from(bar.children).slice(0,choices.length).forEach(function(option,i) { option.setAttribute('aria-pressed',String(input.value===choices[i][0])); }); });b.setAttribute('aria-pressed',String(input.value===choice[0]));bar.appendChild(b); });parent.appendChild(bar);return bar;
 		}
+		function presetVar(kind,slug) { return 'var(--wp--preset--'+kind+'--'+slug+')'; }
+		// WordPress names preset variables --wp--preset--color--slug. Older
+		// canvas edits wrote a single dash, which resolves to nothing, so
+		// both spellings still read as the preset.
+		function isPresetVar(value,kind,slug) { return value===presetVar(kind,slug) || value==='var(--wp--preset--'+kind+'-'+slug+')'; }
 		function colorControl(input,icon,value,label,row) {
 			var colors=presets(options.config.themePalette).filter(function(p) { return /^[a-z0-9-]+$/i.test(p.slug || ''); });
-			var picker=doc.createElement('input');picker.type='color';picker.name=input.name+'-picker';picker.className='pb-canvas-color-picker';picker.setAttribute('aria-label','Choose '+label.toLowerCase());picker.title='Choose '+label.toLowerCase();
-			function syncPicker() { var preset=colors.find(function(p) { return input.value==='var(--wp--preset--color-'+p.slug+')'; }),hex=preset?preset.color:input.value;if(/^#[a-f0-9]{3}$/i.test(hex))hex='#'+hex.slice(1).split('').map(function(c) { return c+c; }).join('');picker.value=/^#[a-f0-9]{6}$/i.test(hex)?hex:'#000000'; }
-			syncPicker();icon.replaceWith(picker);input.addEventListener('change',syncPicker);
+			var holder=doc.createElement('span');holder.className='pb-canvas-color-holder';
+			var picker=doc.createElement('input');picker.type='color';picker.name=input.name+'-picker';picker.className='pb-canvas-color-picker';picker.setAttribute('aria-label','Choose '+label.toLowerCase());
+			var empty=doc.createElement('span');empty.className='pb-canvas-color-empty';empty.setAttribute('aria-hidden','true');holder.append(picker,empty);
+			function syncPicker() {
+				var preset=colors.find(function(p) { return isPresetVar(input.value,'color',p.slug); }),hex=preset?preset.color:input.value;
+				if(/^#[a-f0-9]{3}$/i.test(hex))hex='#'+hex.slice(1).split('').map(function(c) { return c+c; }).join('');
+				var known=/^#[a-f0-9]{6}$/i.test(hex);
+				// A color input cannot be empty. Without this it showed #000000
+				// for "no color", which reads as black text.
+				picker.value=known?hex:'#ffffff';holder.classList.toggle('is-empty',!input.value);holder.classList.toggle('is-unknown',!!input.value && !known);
+				picker.title=!input.value?label+': default (not set)':known?label+': '+(preset?(preset.name || preset.slug):hex):label+': '+input.value;
+			}
+			syncPicker();icon.replaceWith(holder);input.addEventListener('change',syncPicker);
 			picker.addEventListener('change',function() { input.value=picker.value;input.dispatchEvent(new win.Event('change',{bubbles:true}));render(); });
 			if(!colors.length)return;
 			var swatches=doc.createElement('div');swatches.className='pb-canvas-theme-colors';swatches.setAttribute('role','group');swatches.setAttribute('aria-label',label+' theme colors');
-			colors.slice(0,12).forEach(function(color) { var swatch=doc.createElement('button');swatch.type='button';var caption=color.name || color.slug;swatch.title=caption;swatch.setAttribute('aria-label',label+': '+caption);swatch.setAttribute('aria-pressed',String(value==='var(--wp--preset--color-'+color.slug+')'));var paint=doc.createElement('span');paint.style.backgroundColor=color.color;paint.setAttribute('aria-hidden','true');swatch.appendChild(paint);swatch.addEventListener('click',function() { input.value='var(--wp--preset--color-'+color.slug+')';input.dispatchEvent(new win.Event('change',{bubbles:true}));render(); });swatches.appendChild(swatch); });row.after(swatches);
+			colors.slice(0,12).forEach(function(color) { var swatch=doc.createElement('button');swatch.type='button';var caption=color.name || color.slug;swatch.title=caption;swatch.setAttribute('aria-label',label+': '+caption);swatch.setAttribute('aria-pressed',String(isPresetVar(value,'color',color.slug)));var paint=doc.createElement('span');paint.style.backgroundColor=color.color;paint.setAttribute('aria-hidden','true');swatch.appendChild(paint);swatch.addEventListener('click',function() { input.value=presetVar('color',color.slug);input.dispatchEvent(new win.Event('change',{bubbles:true}));render(); });swatches.appendChild(swatch); });
+			if(value) { var clear=doc.createElement('button');clear.type='button';clear.className='pb-canvas-color-clear';clear.title='Use the default '+label.toLowerCase();clear.setAttribute('aria-label','Clear '+label.toLowerCase());clear.addEventListener('click',function() { input.value='';input.dispatchEvent(new win.Event('change',{bubbles:true}));render(); });swatches.appendChild(clear); }
+			row.after(swatches);
 		}
 		function renderLayers(s) {
 			var layers=group('Layers');
@@ -578,7 +616,7 @@
 			var focusedName = panel.contains(doc.activeElement) && doc.activeElement.getAttribute('name');
 			if (options.getSelectedUid) { var uid=options.getSelectedUid(); if (uid !== activeSectionUid) { activeSectionUid=uid; var selectedSection=section(uid); selection = selectedSection && selectedSection.kind === 'foreign' && SUPPORTED.includes(selectedSection.blockName) ? {sectionUid:uid,nativePath:'0'} : null; } }
 			var scrollTarget = options.container.closest('.md-pb-outline-inspector') || options.container;
-			var scroll = scrollTarget.scrollTop; panel.replaceChildren();inspectorBody=null; rail.hidden = !options.isEnabled() && !navigatorMode; panel.hidden = !options.isEnabled(); widthNote.hidden = !options.isEnabled();welcome.hidden=navigatorMode || !options.isEnabled() || options.config.canEditNativeBlocks===false || !options.getSections().every(function(section) { return section.kind!=='foreign' && !section.blockId && !section.blockSlug && !section.phpExec && !section.format && !section.visualData && [section.content,section.css,section.js].every(function(value) { return !String(value || '').trim(); }); }); if (navigatorMode) { gridButton.hidden = !options.isEnabled(); updateResponsiveControls(); }
+			var scroll = scrollTarget.scrollTop; panel.replaceChildren();inspectorBody=null; rail.hidden = !options.isEnabled() && !navigatorMode; panel.hidden = !options.isEnabled(); widthNote.hidden = !options.isEnabled();welcome.hidden=navigatorMode || !options.isEnabled() || options.config.canEditNativeBlocks===false || !options.getSections().every(function(section) { return section.kind!=='foreign' && !section.blockId && !section.blockSlug && !section.phpExec && !section.format && !section.visualData && [section.content,section.css,section.js].every(function(value) { return !String(value || '').trim(); }); }); if (navigatorMode) { gridButton.hidden = !!options.gridUnavailable && options.gridUnavailable(); updateResponsiveControls(); }
 			updateHistory();
 			if (!options.isEnabled()) { if (!navigatorMode) showPalette(false); status.hidden = true; return; }
 			var s = current();
@@ -633,7 +671,12 @@
 				}, [['desktop','All screens'],['tablet','Tablet ≤768px'],['mobile','Mobile ≤480px']]);
 				scopeBar = iconChoices(styles,scope,[['desktop','All screens','device-desktop'],['tablet','Tablet ≤768px','device-tablet'],['mobile','Mobile ≤480px','device-mobile']],'Style viewport');
 			}
-			var styleHint=doc.createElement('p'); styleHint.textContent='Lengths accept px, rem, or a number for pixels. Clear a value to inherit.'; styleHint.hidden=true;var help=button('Style help','info-circle',function() { styleHint.hidden=!styleHint.hidden;help.setAttribute('aria-expanded',String(!styleHint.hidden)); });help.setAttribute('aria-expanded','false');help.classList.add('pb-canvas-style-help');(scopeBar || styles).appendChild(help);styles.appendChild(styleHint);
+			var styleHint=doc.createElement('p'); styleHint.className='pb-canvas-style-hint'; styleHint.textContent='Lengths accept px, rem, or a number for pixels. Clear a value to inherit.';
+			if (scopeBar) { styleHint.hidden=true;var help=button('Style help','info-circle',function() { styleHint.hidden=!styleHint.hidden;help.setAttribute('aria-expanded',String(!styleHint.hidden)); });help.setAttribute('aria-expanded','false');help.classList.add('pb-canvas-style-help');scopeBar.appendChild(help); }
+			// Without the screen scope there is nothing else in this group, and an
+			// info icon alone under a heading read as a missing panel. Say it.
+			else styles.classList.add('pb-canvas-style-intro');
+			styles.appendChild(styleHint);
 			var layoutGroup=group('Layout'), owner=s.block && insertionGroup(s);
 			if (owner && owner.name === 'core/group') {
 				var freeform=/\bpb-freeform\b/.test(owner.attributes.className || ''),ownerPath=findPath(s.blocks,owner.clientId);
@@ -651,24 +694,24 @@
 				var styleBlock = s.block && s.blocks[0].innerBlocks.find(function(b) { return b.name === 'gt-page-block/page-block' && b.attributes.name === 'Page Blocks canvas styles'; });
 				var value = ruleValue(s.block ? styleBlock && styleBlock.attributes.css || '' : s.section.css || '',key,spec[0],viewport);
 				if (!value && s.block && viewport === 'desktop' && map[spec[0]]) { var m=map[spec[0]], values=attrs.style || {}; value=values[m[0]] && values[m[0]][m[1]] || ''; if (typeof value === 'object') value='';
-					var presetAttribute={'color':'textColor','background-color':'backgroundColor','font-size':'fontSize'}[spec[0]];if (!value && presetAttribute && attrs[presetAttribute]) value='var(--wp--preset--' + (spec[0] === 'font-size' ? 'font-size' : 'color') + '-' + attrs[presetAttribute] + ')';
+					var presetAttribute={'color':'textColor','background-color':'backgroundColor','font-size':'fontSize'}[spec[0]];if (!value && presetAttribute && attrs[presetAttribute]) value=presetVar(spec[0] === 'font-size' ? 'font-size' : 'color',attrs[presetAttribute]);
 				}
 				var input=field(propertyParents[spec[0]],spec[1],value,function(v) { var applied=setStyle(s,spec[0],v.trim());if (applied && spec[0] === 'font-size') render();return applied; });input.placeholder='Auto';input.setAttribute('aria-label',spec[1]);var label=input.parentElement;label.classList.add('pb-canvas-icon-field');label.title=spec[1];var caption=label.querySelector('span');caption.className='pb-canvas-sr-only';var icon=doc.createElement('span');icon.className='pb-canvas-field-icon';icon.setAttribute('aria-hidden','true');icon.innerHTML=options.config.icons && options.config.icons[styleIcons[spec[0]]] || '';label.insertBefore(icon,input);
 				if (spec[0].includes('color')) colorControl(input,icon,value,spec[1],propertyParents[spec[0]].parentElement);
 				else { var shortLabel=doc.createElement('span');shortLabel.className='pb-canvas-field-abbreviation';shortLabel.textContent={'max-width':'Max','border-radius':'R','padding':'P','margin':'M','font-size':''}[spec[0]];shortLabel.setAttribute('aria-hidden','true');label.insertBefore(shortLabel,input); }
 				if (spec[0].includes('color')) {
 					var list = doc.createElement('datalist'); list.id = token('pb-palette-');
-					presets(options.config.themePalette).filter(function(p) { return /^[a-z0-9-]+$/i.test(p.slug || ''); }).forEach(function(p) { var option=doc.createElement('option'); option.value='var(--wp--preset--color-' + p.slug + ')'; option.label=p.name || p.slug; list.appendChild(option); });
+					presets(options.config.themePalette).filter(function(p) { return /^[a-z0-9-]+$/i.test(p.slug || ''); }).forEach(function(p) { var option=doc.createElement('option'); option.value=presetVar('color',p.slug); option.label=p.name || p.slug; list.appendChild(option); });
 					input.setAttribute('list',list.id); styles.appendChild(list);
 				}
 			});
 			if (texty) {
 				var fontPresets = presets(options.config.themeFontSizes).filter(function(p) { return /^[a-z0-9-]+$/i.test(p.slug || ''); });
 				if (fontPresets.length) { var fontKey=((s.block ? attrs.className || '' : s.source.openTag).match(/\bpb-node-[a-z0-9]+\b/) || [])[0],fontHelper=s.block && s.blocks[0].innerBlocks.find(function(b) { return b.name === 'gt-page-block/page-block' && b.attributes.name === 'Page Blocks canvas styles'; });
-					var fontRule=ruleValue(s.block ? fontHelper && fontHelper.attributes.css || '' : s.section.css || '',fontKey,'font-size',viewport),fontSlug=(fontRule.match(/^var\(--wp--preset--font-size-([a-z0-9-]+)\)$/i) || [])[1] || (viewport === 'desktop' && s.block && attrs.fontSize) || '';
+					var fontRule=ruleValue(s.block ? fontHelper && fontHelper.attributes.css || '' : s.section.css || '',fontKey,'font-size',viewport),fontSlug=(fontRule.match(/^var\(--wp--preset--font-size--?([a-z0-9-]+)\)$/i) || [])[1] || (viewport === 'desktop' && s.block && attrs.fontSize) || '';
 					var themeSize=field(typographyGroup,'Theme font size',fontSlug,function(value) {
 					if (s.block && viewport === 'desktop') { attrs.fontSize=value || undefined; if (attrs.style && attrs.style.typography) delete attrs.style.typography.fontSize; commit(s.section,s.blocks,true,false); }
-					else if (setStyle(s,'font-size',value ? 'var(--wp--preset--font-size-' + value + ')' : '') === false) return false;
+					else if (setStyle(s,'font-size',value ? presetVar('font-size',value) : '') === false) return false;
 					render();
 				},[['','Custom / inherit']].concat(fontPresets.map(function(p) { return [p.slug,p.name || p.slug]; })));themeSize.parentElement.classList.add('pb-canvas-property-row'); }
 			}
@@ -689,7 +732,7 @@
 			selection={sectionUid:uid,nativePath:firstBlock?'0.0':'0'};inspectorView='design';showPalette(false);render();
 		}
 		var addButton = button('Add','plus',function() { showPalette(palette.hidden); }); palette.id = token('pb-canvas-add-'); addButton.setAttribute('aria-expanded','false'); addButton.setAttribute('aria-controls',palette.id); if (!navigatorMode) rail.appendChild(addButton);
-		var gridButton = button('Grid','grid-dots',function() { grid = !grid; this.setAttribute('aria-pressed',grid ? 'true' : 'false'); sync(); }); gridButton.setAttribute('aria-pressed','false'); rail.appendChild(gridButton);
+		var gridButton = button('Grid','grid-dots',function() { grid = !grid; gridButton.setAttribute('aria-pressed',grid ? 'true' : 'false'); if (options.onGridChange) options.onGridChange(grid); sync(); }); gridButton.setAttribute('aria-pressed','false'); gridButton.title = 'Layout grid: show the content width and 12 columns over the canvas'; rail.appendChild(gridButton);
 		var undoButton = button('Undo','arrow-back-up',function() { options.undo(); render(); }), redoButton = button('Redo','arrow-forward-up',function() { options.redo(); render(); }); rail.append(undoButton,redoButton);
 		function updateHistory() { if (undoButton) undoButton.disabled = !options.canUndo(); if (redoButton) redoButton.disabled = !options.canRedo(); }
 		var paletteHeading=doc.createElement('div');paletteHeading.className='pb-canvas-palette-heading';var paletteTitle=doc.createElement('strong');paletteTitle.textContent='Add to your page';paletteHeading.append(paletteTitle,button('Close Add menu','x',closePicker));palette.appendChild(paletteHeading);if(options.openLibrary) {
@@ -813,7 +856,7 @@
 			else if (!selection) frameMessage({type:'pb_canvas_clear'});
 		}
 		return { openPicker: function(trigger) { if (palette.hidden) showPalette(true, trigger); else closePicker(); },
-			updateResponsive: updateResponsiveControls, copySelection:copySelection, pasteClipboard:pasteClipboard, render:render, handleMessage:handleMessage, sync:sync, notify:notify, selectSectionRoot:function(uid) { var target=section(uid);if(!target || target.kind!=='foreign')return;activeSectionUid=uid;selection={sectionUid:uid,nativePath:'0'};inspectorView='design';options.container.scrollTop=0;render();sync(); }, updateHistory:updateHistory, clearSelection:function() { selection=null; }, invalidate:function() { previewReady=false; snapshots.clear(); selection=null; frameMessage({type:'pb_canvas_clear'}); sync(); render(); } };
+			updateResponsive: updateResponsiveControls, copySelection:copySelection, pasteClipboard:pasteClipboard, render:render, handleMessage:handleMessage, sync:sync, notify:notify, selectSectionRoot:function(uid) { var target=section(uid);if(!target || target.kind!=='foreign')return;activeSectionUid=uid;selection={sectionUid:uid,nativePath:'0'};inspectorView='design';options.container.scrollTop=0;render();sync(); }, updateHistory:updateHistory, clearSelection:function() { selection=null; }, getSelection:function() { return selection; }, isGridOn:function() { return grid; }, invalidate:function() { previewReady=false; snapshots.clear(); selection=null; frameMessage({type:'pb_canvas_clear'}); sync(); render(); } };
 	}
 	function cleanInline(html,doc) {
 		var holder = doc.createElement('div'), output = doc.createElement('div'), hasText = false, lineBreak = false, pendingBreak = false; holder.innerHTML = html;

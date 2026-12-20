@@ -64,7 +64,10 @@
 		aiBusy: false,
 		aiXhr: null,
 		aiModel: (config.aiDefaultModel || ''),
-		aiIncludePage: false
+		aiIncludePage: false,
+		aiAvailable: true,
+		// Section and offset at the top of the canvas, kept across reloads.
+		previewAnchor: null
 	};
 	var dom = {};
 
@@ -493,8 +496,78 @@
 		return documentFingerprint(state.sections, state.pageTitle, state.pageSlug, state.pageTemplate);
 	}
 
+	var serverBaseline = null;
+	var draftNoticeDismissed = false;
+
 	function draftRecoveryMessage() {
-		return draftMissingBaseline ? DRAFT_RECOVERY_HELP : draftConflict ? DRAFT_CONFLICT_HELP : '';
+		if (draftMissingBaseline) return DRAFT_RECOVERY_HELP;
+		// The notice above the canvas carries the details and the actions.
+		if (draftConflict) return draftNoticeDismissed ? 'Unsaved changes · based on an older version of this page' : 'A newer version of this page has been saved since this draft.';
+		return '';
+	}
+
+	function draftMatchesSaved(draft) {
+		try {
+			return documentFingerprint(sanitizeSections(draft.sections),
+				typeof draft.pageTitle === 'string' ? draft.pageTitle : state.pageTitle,
+				typeof draft.pageSlug === 'string' ? draft.pageSlug : state.pageSlug,
+				typeof draft.pageTemplate === 'string' ? draft.pageTemplate : state.pageTemplate) === savedDocument;
+		} catch (error) {
+			return false;
+		}
+	}
+
+	/** Go back to the saved page and forget the recovered draft. */
+	function discardRecoveredDraft() {
+		if (!window.confirm('Discard the recovered draft and load the saved page? The draft cannot be recovered afterwards. Export it first from Page settings if you may need it.')) return;
+		clearAutosaveDraft();
+		draftConflict = false;
+		draftMissingBaseline = false;
+		draftNoticeDismissed = false;
+		if (serverBaseline) {
+			config.contentHash = serverBaseline.contentHash;
+			config.metadataHash = serverBaseline.metadataHash;
+		}
+		state.pageTitle = config.postTitle || '';
+		state.pageSlug = config.postSlug || '';
+		state.pageTemplate = config.postTemplate || 'default';
+		state.removedForeign = 0;
+		history.undo.length = 0;
+		history.redo.length = 0;
+		hydrateSections(Array.isArray(config.initialSections) ? config.initialSections : []);
+		savedDocument = currentDocumentFingerprint();
+		documentDirty = false;
+		updateHistoryButtons();
+		renderDraftNotice();
+		if (dom.saveStatus) { dom.saveStatus.textContent = 'All changes saved'; dom.saveStatus.removeAttribute('data-error'); }
+	}
+
+	/** Conflict details with a way out, instead of a permanent red status. */
+	function renderDraftNotice() {
+		if (!dom.shell) return;
+		var notice = dom.shell.querySelector('.md-pb-draft-notice');
+		var message = draftMissingBaseline ? DRAFT_RECOVERY_HELP : draftConflict && !draftNoticeDismissed ? DRAFT_CONFLICT_HELP : '';
+		if (!message) { if (notice) notice.remove(); return; }
+		if (!notice) {
+			notice = document.createElement('div');
+			notice.className = 'md-pb-draft-notice';
+			notice.setAttribute('role', 'alert');
+			notice.innerHTML = '<p></p><div class="md-pb-draft-notice-actions">' +
+				'<button type="button" class="md-pb-button" data-role="draft-export">Export draft</button>' +
+				'<button type="button" class="md-pb-button" data-role="draft-discard">Discard draft</button>' +
+				'<button type="button" class="md-pb-icon-btn" data-role="draft-dismiss" aria-label="Dismiss this message" title="Dismiss">' + icon('x') + '</button></div>';
+			notice.querySelector('[data-role="draft-export"]').addEventListener('click', function() { exportSections(); });
+			notice.querySelector('[data-role="draft-discard"]').addEventListener('click', discardRecoveredDraft);
+			notice.querySelector('[data-role="draft-dismiss"]').addEventListener('click', function() {
+				draftNoticeDismissed = true;
+				renderDraftNotice();
+				if (dom.saveStatus && draftConflict) dom.saveStatus.textContent = draftRecoveryMessage();
+			});
+			var canvas = dom.canvasWrap || dom.shell;
+			canvas.insertBefore(notice, canvas.firstChild);
+		}
+		notice.querySelector('p').textContent = message;
+		notice.querySelector('[data-role="draft-dismiss"]').hidden = draftMissingBaseline;
 	}
 
 	function getAutosaveDraft() {
@@ -615,6 +688,7 @@
 			if (draftRecoveryMessage()) dom.saveStatus.setAttribute('data-error','true');
 			else dom.saveStatus.removeAttribute('data-error');
 		}
+		renderDraftNotice();
 		if (autosaveTimer) {
 			window.clearTimeout(autosaveTimer);
 		}
@@ -763,6 +837,10 @@
 		// would add closing tags that belong to a later section.
 		var updatedHtml = previewDom.replaceInnerHtml(section.content, data, document);
 		if (updatedHtml !== null) {
+			if (updatedHtml === section.content) return;
+			// The first keystroke of an inline edit is an undo step; the rest
+			// of the same edit joins it.
+			checkpoint('inline:' + section.uid);
 			section.content = updatedHtml;
 			// Sync to CodeMirror if this is the selected section
 			if (idx === state.selectedIndex) {
@@ -777,7 +855,10 @@
 
 			renderIndexList();
 			queueAutosave();
-			// Don't re-render preview — we edited it in-place
+			// Don't re-render preview — we edited it in-place. The canvas
+			// tools must learn that the frame already shows this source, or
+			// their next selection reports that the preview changed.
+			markPreviewCurrent();
 		} else {
 			queuePreviewRender(0, true);
 			window.alert('This text could not be matched to its source. Edit it in the HTML panel instead.');
@@ -804,8 +885,13 @@
 			var element = node.closest && node.closest(tags);
 			return element && section(element) ? element : null;
 		}
-		function sync(element) {
-			if (!element || element !== editing || element.innerHTML === original) return;
+		function sync(element, final) {
+			if (!element || element !== editing) return;
+			// Typing a trailing space makes the browser insert &nbsp; so the
+			// space stays visible. Keep the authored plain space once the edit
+			// is done, unless the source already ended that way.
+			if (final && /&nbsp;$/.test(element.innerHTML) && !/&nbsp;$/.test(start)) element.innerHTML = element.innerHTML.replace(/&nbsp;$/, ' ');
+			if (element.innerHTML === original) return;
 			var owner = section(element), path = [], node = element;
 			while (owner && node !== owner) {
 				path.unshift(Array.prototype.indexOf.call(node.parentElement.children, node));
@@ -842,6 +928,7 @@
 			element.contentEditable = 'true';
 			editing = element;
 			original = start = element.innerHTML;
+			showHint(element);
 			element.focus();
 			var range = document.createRange(), selection = window.getSelection();
 			range.selectNodeContents(element);
@@ -851,10 +938,27 @@
 		document.addEventListener('input', function(event) { sync(event.target); });
 		document.addEventListener('focusout', function(event) {
 			if (event.target !== editing) return;
-			sync(editing);
+			sync(editing, true);
 			editing.contentEditable = 'false';
 			editing = null;
+			hideHint();
 		});
+		// Tells the editor how to keep or cancel a text edit.
+		var hint = null;
+		function showHint(element) {
+			if (!hint) {
+				hint = document.createElement('div');
+				hint.setAttribute('role', 'status');
+				hint.textContent = 'Enter or click away to keep · Esc to cancel';
+				hint.style.cssText = 'position:fixed;z-index:2147483000;padding:3px 8px;border-radius:4px;background:#1e1e1e;color:#fff;font:12px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;pointer-events:none;white-space:nowrap';
+				document.body.appendChild(hint);
+			}
+			var rect = element.getBoundingClientRect();
+			hint.hidden = false;
+			hint.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 300)) + 'px';
+			hint.style.top = (rect.bottom + 6 + 24 > window.innerHeight ? Math.max(8, rect.top - 30) : rect.bottom + 6) + 'px';
+		}
+		function hideHint() { if (hint) hint.hidden = true; }
 		document.addEventListener('keydown', function(event) {
 			if (!editing || event.isComposing) return;
 			if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); editing.blur(); }
@@ -978,59 +1082,250 @@
 		return { html: docHtml, scripts: scripts };
 	}
 
-	var renderedStructure = null;
+	// What the frame is showing, per section: everything that shapes its
+	// markup (sig), plus its HTML and CSS. Comparing this with state tells a
+	// CSS edit or a one-section HTML edit from a change that needs a reload.
+	var renderedRecord = null;
 
-	function previewStructureSignature() {
-		return JSON.stringify(state.sections.map(function(section) {
-			var structure = Object.assign({}, section);
-			delete structure.css;
-			return structure;
-		}));
+	function sectionRecord(section) {
+		var structure = Object.assign({}, section);
+		delete structure.css;
+		delete structure.content;
+		return { sig: JSON.stringify(structure), content: section.content || '', css: section.css || '' };
 	}
 
-	/** Patch CSS only; HTML fragments may share ancestors across sections. */
-	function tryLivePatch() {
-		if (!dom.previewFrame || renderedStructure !== previewStructureSignature()) return false;
+	function previewRecord() {
+		var record = { order: [], sections: {}, live: {} };
+		state.sections.forEach(function(section) {
+			record.order.push(section.uid);
+			record.sections[section.uid] = sectionRecord(section);
+		});
+		return record;
+	}
 
+	function previewDocument() {
 		try {
-			var doc = dom.previewFrame.contentDocument || dom.previewFrame.contentWindow.document;
-			if (!doc || !doc.body) return false;
+			var doc = dom.previewFrame && (dom.previewFrame.contentDocument || dom.previewFrame.contentWindow.document);
+			return doc && doc.body && doc.head ? doc : null;
+		} catch (error) {
+			return null;
+		}
+	}
 
-			// Replace the original stylesheet so deleted rules disappear too.
-			var cssEl = doc.getElementById('md-pb-section-css');
-			if (!cssEl) return false;
-			var allCss = [];
-			state.sections.forEach(function(section) {
-				if (section.css && !section.collapsed && !section.sectionHidden) {
-					allCss.push(section.css);
-				}
-			});
-			cssEl.textContent = allCss.join('\n');
-
-			return true;
-		} catch (e) {
+	/** True while someone is typing into text on the canvas. */
+	function previewEditing() {
+		var doc = previewDocument();
+		try {
+			var active = doc && doc.activeElement;
+			return !!(active && active.isContentEditable && doc.hasFocus());
+		} catch (error) {
 			return false;
 		}
+	}
+
+	function canvasSnapshot() {
+		return state.sections.map(function(section) { return { uid: section.uid, source: section.kind === 'foreign' ? section.serialized : section.content }; });
+	}
+
+	/** The frame was changed in place; tell the canvas tools it is current. */
+	function markPreviewCurrent() {
+		if (!renderedRecord) return;
+		state.sections.forEach(function(section) {
+			var record = renderedRecord.sections[section.uid];
+			if (record && record.sig === sectionRecord(section).sig) record.content = section.content || '';
+		});
+		if (canvasEditor) canvasEditor.sync(canvasSnapshot());
+	}
+
+	// "selector|property|!important" for every declaration. Nested at-rules
+	// are flattened; that only makes the check below more cautious.
+	function cssDeclarationKeys(css) {
+		var keys = {}, rule = /([^{}]+)\{([^{}]*)\}/g, match;
+		var source = String(css || '').replace(/\/\*[\s\S]*?\*\//g, '');
+		while ((match = rule.exec(source))) {
+			var selector = match[1].replace(/\s+/g, ' ').trim();
+			match[2].split(';').forEach(function(declaration) {
+				var colon = declaration.indexOf(':');
+				if (colon < 1) return;
+				keys[selector + '|' + declaration.slice(0, colon).trim().toLowerCase() + '|' + (/!\s*important\s*$/i.test(declaration) ? '!' : '')] = true;
+			});
+		}
+		return keys;
+	}
+
+	function cssOnlyAdds(before, after) {
+		var next = cssDeclarationKeys(after);
+		return Object.keys(cssDeclarationKeys(before)).every(function(key) { return next[key]; });
+	}
+
+	function isPlainCodeSection(section) {
+		return section.kind !== 'foreign' && !isLinked(section) && !section.format && !section.phpExec && !section.nativeContent &&
+			!(section.visualData && Object.keys(section.visualData).length) && !section.collapsed && !section.sectionHidden;
+	}
+
+	/**
+	 * Swap one code section's HTML in the open frame.
+	 *
+	 * Only for HTML the browser would build the same way on a reload: no
+	 * scripts, PHP or shortcodes, and every top-level node an element the
+	 * section owns. Anything else returns null and the frame reloads.
+	 */
+	function planHtmlSwap(doc, section, before) {
+		var after = section.content || '';
+		var conversion = window.gtPbCanvasConversion;
+		if (!isPlainCodeSection(section) || String(section.js || '').trim()) return null;
+		var unsafe = /<\?|<script\b|<template\b|\[\/?[a-zA-Z][\w-]*(?:\s[^\]]*)?\s*\/?\]/i;
+		if (unsafe.test(after) || unsafe.test(before)) return null;
+		if (config.previewRevealJs && /\breveal\b/.test(after)) return null;
+		if (!conversion || !conversion.assertIndependentHtml) return null;
+		try { conversion.assertIndependentHtml(after); conversion.assertIndependentHtml(before); } catch (error) { return null; }
+		function parse(html) {
+			var template = doc.createElement('template');
+			template.innerHTML = html;
+			var loose = Array.prototype.some.call(template.content.childNodes, function(node) { return node.nodeType === 3 && node.textContent.trim(); });
+			return loose ? null : template;
+		}
+		var previous = parse(before), next = parse(after);
+		var roots = Array.prototype.filter.call(doc.querySelectorAll('[data-pb-section="' + section.uid + '"]'), function(node) {
+			return !node.parentElement || !node.parentElement.closest('[data-pb-section="' + section.uid + '"]');
+		});
+		if (!previous || !next || !roots.length || roots.length !== previous.content.children.length || !next.content.children.length) return null;
+		return function() {
+			var elements = Array.prototype.slice.call(next.content.children);
+			roots[0].parentNode.insertBefore(next.content, roots[0]);
+			roots.forEach(function(node) { node.remove(); });
+			elements.forEach(function(node, index) {
+				node.setAttribute('data-pb-section', section.uid);
+				node.setAttribute('data-pb-root-index', String(index));
+			});
+		};
+	}
+
+	/**
+	 * Update the open frame without reloading it.
+	 *
+	 * Handles CSS edits and HTML edits to plain code sections. Returns false
+	 * whenever a reload is the only way to show the change faithfully.
+	 */
+	function tryLivePatch() {
+		var doc = previewDocument();
+		var record = renderedRecord;
+		if (!doc || !record || record.order.length !== state.sections.length) return false;
+
+		var cssChanged = [], contentChanged = [];
+		for (var i = 0; i < state.sections.length; i++) {
+			var section = state.sections[i];
+			var before = record.sections[section.uid];
+			if (record.order[i] !== section.uid || !before) return false;
+			var now = sectionRecord(section);
+			if (now.sig !== before.sig) return false;
+			if (now.content !== before.content) contentChanged.push(section);
+			if (now.css !== before.css) cssChanged.push(section);
+		}
+		if (!cssChanged.length && !contentChanged.length) return true;
+
+		try {
+			var swaps = [];
+			for (var c = 0; c < contentChanged.length; c++) {
+				var swap = planHtmlSwap(doc, contentChanged[c], record.sections[contentChanged[c].uid].content);
+				if (!swap) return false;
+				swaps.push(swap);
+			}
+
+			var applyCss = null;
+			if (cssChanged.length) {
+				var exact = doc.getElementById('md-pb-section-css');
+				if (exact && !needsServerPreview()) {
+					// The content-only frame built this stylesheet from the
+					// sections, so it can be rebuilt exactly.
+					applyCss = function() {
+						exact.textContent = state.sections.filter(function(item) { return item.css && !item.collapsed && !item.sectionHidden; })
+							.map(function(item) { return item.css; }).join('\n');
+					};
+				} else {
+					// The server minified this page's section CSS into one
+					// sheet. An edit that only adds or changes declarations can
+					// be layered after it; removing one needs the server again.
+					var ok = cssChanged.every(function(item) {
+						return item.kind !== 'foreign' && !isLinked(item) && (item.collapsed || item.sectionHidden || cssOnlyAdds(record.sections[item.uid].css, item.css || ''));
+					});
+					if (!ok) return false;
+					applyCss = function() {
+						cssChanged.forEach(function(item) { record.live[item.uid] = item.collapsed || item.sectionHidden ? '' : item.css || ''; });
+						var live = doc.getElementById('md-pb-live-css');
+						if (!live) {
+							live = doc.createElement('style');
+							live.id = 'md-pb-live-css';
+							var anchor = doc.getElementById('gt-page-block-css') || doc.getElementById('md-pb-section-css');
+							if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(live, anchor.nextSibling);
+							else doc.body.appendChild(live);
+						}
+						live.textContent = record.order.filter(function(uid) { return record.live[uid]; }).map(function(uid) {
+							return escapeClosingTag(record.live[uid], 'style');
+						}).join('\n');
+					};
+				}
+			}
+
+			swaps.forEach(function(run) { run(); });
+			if (applyCss) applyCss();
+		} catch (error) {
+			return false;
+		}
+
+		cssChanged.concat(contentChanged).forEach(function(item) { record.sections[item.uid] = sectionRecord(item); });
+		if (canvasEditor) canvasEditor.sync(canvasSnapshot());
+		if (builderVisual && contentChanged.length) builderVisual.refresh();
+		return true;
+	}
+
+	/** The section at the top of the canvas and how far into it you are. */
+	function capturePreviewAnchor() {
+		var doc = previewDocument();
+		if (!doc) return null;
+		try {
+			var win = doc.defaultView;
+			var anchor = { x: win.scrollX, y: win.scrollY, uid: '', offset: 0 };
+			var roots = doc.querySelectorAll('[data-pb-section]');
+			for (var i = 0; i < roots.length; i++) {
+				var box = roots[i].getBoundingClientRect();
+				if (box.bottom > 0 && box.height) { anchor.uid = roots[i].getAttribute('data-pb-section'); anchor.offset = box.top; break; }
+			}
+			return anchor;
+		} catch (error) {
+			return null;
+		}
+	}
+
+	function restorePreviewAnchor(anchor) {
+		var doc = previewDocument();
+		if (!doc || !anchor) return;
+		try {
+			var win = doc.defaultView;
+			var node = anchor.uid ? doc.querySelector('[data-pb-section="' + anchor.uid + '"]') : null;
+			if (node) win.scrollTo(anchor.x, Math.max(0, win.scrollY + node.getBoundingClientRect().top - anchor.offset));
+			else win.scrollTo(anchor.x, anchor.y);
+		} catch (error) {}
 	}
 
 	function fullPreviewRender() {
 		if (!dom.previewFrame) return;
 
-		var canvasSnapshot = state.sections.map(function(section) { return { uid: section.uid, source: section.kind === 'foreign' ? section.serialized : section.content }; });
+		var snapshot = canvasSnapshot();
 		var requestId = state.previewRequestId + 1;
 		state.previewRequestId = requestId;
-		var structure = previewStructureSignature();
-		renderedStructure = null;
+		var record = previewRecord();
 
 		function applyPreview(preview, fallback, layout) {
 			if (!dom.previewFrame || requestId !== state.previewRequestId) return;
 			var theme = layout === 'theme';
 			var interactive = layout === 'interactive';
-			var scrollX = 0, scrollY = 0;
-			try {
-				scrollX = dom.previewFrame.contentWindow.scrollX;
-				scrollY = dom.previewFrame.contentWindow.scrollY;
-			} catch (error) {}
+			// Keep the reader where they were, by section rather than by
+			// pixel: the theme and content layouts put the same section at
+			// different heights.
+			var captured = capturePreviewAnchor();
+			var anchor = captured && captured.uid ? captured : (state.previewAnchor || captured);
+			renderedRecord = null;
 			// One listener per document: a fast second render must not run
 			// the previous document's scripts in the new frame.
 			dom.previewFrame.onload = function() {
@@ -1043,7 +1338,7 @@
 					var doc = dom.previewFrame.contentDocument;
 					if (!doc || doc.URL !== 'about:srcdoc') return;
 					previewDom.markSections(doc);
-					renderedStructure = structure;
+					renderedRecord = record;
 					if (theme) mountThemeCanvas(dom.previewFrame.contentWindow);
 					if (builderVisual) builderVisual.attach(dom.previewFrame.contentWindow);
 					(preview.scripts || []).forEach(function(code) {
@@ -1051,10 +1346,13 @@
 						script.textContent = code;
 						doc.body.appendChild(script);
 					});
-					if (canvasEditor) { if (fallback) canvasEditor.invalidate(); else canvasEditor.sync(canvasSnapshot); }
-					dom.previewFrame.contentWindow.scrollTo(scrollX, scrollY);
+					if (canvasEditor) { if (fallback) canvasEditor.invalidate(); else canvasEditor.sync(snapshot); }
+					restorePreviewAnchor(anchor);
+					dom.previewFrame.contentWindow.addEventListener('scroll', function() { state.previewAnchor = null; }, { passive: true });
+					updateGridOverlay();
 				} catch (error) {}
 			};
+			if (anchor) state.previewAnchor = anchor;
 			dom.previewFrame.setAttribute('sandbox', theme ? 'allow-same-origin' : interactive ? 'allow-scripts' : 'allow-scripts allow-same-origin');
 			dom.previewFrame.srcdoc = preview.html;
 		}
@@ -1102,24 +1400,34 @@
 
 	// Track whether iframe has been initialized with a full render
 	var previewInitialized = false;
+	var previewForce = false;
 
 	function queuePreviewRender(delay, forceFullRender) {
 		if (state.previewTimer) {
 			window.clearTimeout(state.previewTimer);
 		}
 
+		// A pending reload stays a reload even if a lighter change follows it.
+		previewForce = previewForce || !!forceFullRender || !previewInitialized;
 		var wait = typeof delay === 'number' ? delay : 0;
-		if (needsServerPreview()) wait = Math.max(wait, 250);
+		if (previewForce && needsServerPreview()) wait = Math.max(wait, 250);
 
-		state.previewTimer = window.setTimeout(function() {
-			// CSS edits can keep the existing document and scroll position.
-			if (previewInitialized && !forceFullRender && !needsServerPreview()) {
-				if (tryLivePatch()) {
-					return;
-				}
+		state.previewTimer = window.setTimeout(function run() {
+			state.previewTimer = null;
+			// CSS edits and plain HTML edits keep the document, its scroll
+			// position and the canvas selection.
+			if (!previewForce && tryLivePatch()) {
+				return;
 			}
 
-			// Full render (needed for structural changes, first load, or server preview)
+			// Never pull the document out from under someone typing on it;
+			// render as soon as they finish.
+			if (previewEditing()) {
+				state.previewTimer = window.setTimeout(run, 300);
+				return;
+			}
+
+			previewForce = false;
 			fullPreviewRender();
 			previewInitialized = true;
 		}, wait);
@@ -1146,6 +1454,9 @@
 		}
 
 		var width = getPreviewViewportWidth(state.previewViewport);
+		// A narrower frame reflows the page; keep the same section in view.
+		var anchor = capturePreviewAnchor();
+		if (anchor && anchor.uid) window.requestAnimationFrame(function() { restorePreviewAnchor(anchor); });
 		if (width > 0) {
 			dom.previewFrame.style.width = width + 'px';
 			dom.previewFrame.style.maxWidth = 'calc(100% - 24px)';
@@ -1163,8 +1474,65 @@
 			});
 		}
 		if (canvasEditor && canvasEditor.updateResponsive) canvasEditor.updateResponsive();
+		updateGridOverlay();
 	}
 
+
+	// -------------------------------------------------------------------------
+	// Layout grid
+	// -------------------------------------------------------------------------
+
+	// Drawn over the frame rather than inside it, so it works in every preview
+	// layout and never becomes part of the page.
+	var gridOverlay = null, gridObserver = null;
+
+	function previewContentWidth(frameWidth) {
+		var doc = previewDocument();
+		var width = 0;
+		if (doc) {
+			try {
+				var size = doc.defaultView.getComputedStyle(doc.body).getPropertyValue('--wp--style--global--content-size').trim();
+				if (/^\d+(\.\d+)?px$/.test(size)) width = parseFloat(size);
+				else if (/^\d+(\.\d+)?rem$/.test(size)) width = parseFloat(size) * parseFloat(doc.defaultView.getComputedStyle(doc.documentElement).fontSize || 16);
+			} catch (error) {}
+		}
+		if (!width) width = frameWidth - 48;
+		return Math.max(120, Math.min(width, frameWidth - 32));
+	}
+
+	function updateGridOverlay() {
+		if (!gridOverlay || gridOverlay.hidden || !dom.previewFrame || !dom.canvasWrap) return;
+		var wrap = dom.canvasWrap.getBoundingClientRect(), frame = dom.previewFrame.getBoundingClientRect();
+		if (!frame.width || !frame.height) return;
+		var content = previewContentWidth(frame.width);
+		var columns = content < 600 ? 4 : content < 900 ? 8 : 12;
+		gridOverlay.style.left = (frame.left - wrap.left + (frame.width - content) / 2) + 'px';
+		gridOverlay.style.top = (frame.top - wrap.top) + 'px';
+		gridOverlay.style.width = content + 'px';
+		gridOverlay.style.height = frame.height + 'px';
+		gridOverlay.style.setProperty('--pb-grid-columns', String(columns));
+		gridOverlay.setAttribute('data-label', Math.round(content) + 'px content · ' + columns + ' columns');
+	}
+
+	function setGridOverlay(on) {
+		if (!dom.canvasWrap) return;
+		if (!gridOverlay) {
+			gridOverlay = document.createElement('div');
+			gridOverlay.className = 'md-pb-grid-overlay';
+			gridOverlay.setAttribute('aria-hidden', 'true');
+			gridOverlay.hidden = true;
+			dom.canvasWrap.appendChild(gridOverlay);
+			if (window.ResizeObserver && dom.previewFrame) {
+				gridObserver = new window.ResizeObserver(updateGridOverlay);
+				gridObserver.observe(dom.previewFrame);
+				gridObserver.observe(dom.canvasWrap);
+			}
+			window.addEventListener('resize', updateGridOverlay);
+		}
+		gridOverlay.hidden = !on;
+		dom.canvasWrap.classList.toggle('has-grid-overlay', !!on);
+		updateGridOverlay();
+	}
 
 	// -------------------------------------------------------------------------
 	// Section Meta
@@ -1433,6 +1801,9 @@
 					payload.data && typeof payload.data.postTitle === 'string' ? payload.data.postTitle : submittedTitle,
 					payload.data && typeof payload.data.postSlug === 'string' ? payload.data.postSlug : submittedSlug, submittedTemplate);
 				draftConflict = false;
+				draftNoticeDismissed = false;
+				serverBaseline = { contentHash: config.contentHash, metadataHash: config.metadataHash };
+				renderDraftNotice();
 
 				// Those blocks are gone from the page now, so they are no
 				// longer a discrepancy the next save has to explain.
@@ -1512,6 +1883,41 @@
 		return saveSections(getApplyPayloadSections());
 	}
 
+	/**
+	 * Preview what is in the builder, not what was last saved.
+	 *
+	 * The theme preview endpoint renders posted sections through the page's
+	 * template for this request only. Posting to it from a form opens that
+	 * document in a new tab, scripts and all. Without the endpoint, the
+	 * button says it opens the saved page.
+	 */
+	function openUnsavedPreview() {
+		if (!config.themePreviewUrl) {
+			if (config.viewPostUrl) window.open(config.viewPostUrl, '_blank', 'noopener');
+			return;
+		}
+		var form = document.createElement('form');
+		form.method = 'post';
+		form.action = config.themePreviewUrl;
+		form.target = '_blank';
+		form.hidden = true;
+		var sections = getApplyPayloadSections().map(function(section, index) {
+			section.collapsed = !!state.sections[index].collapsed;
+			return section;
+		});
+		[['post_id', String(config.postId || 0)], ['pb_nonce', String(config.previewNonce || '')], ['sections', JSON.stringify(sections)],
+			['template', state.pageTemplate || ''], ['title', state.pageTitle || '']].forEach(function(field) {
+			var input = document.createElement('input');
+			input.type = 'hidden';
+			input.name = field[0];
+			input.value = field[1];
+			form.appendChild(input);
+		});
+		document.body.appendChild(form);
+		form.submit();
+		form.remove();
+	}
+
 	function activateCancel() {
 		if (config.viewPostUrl) {
 			window.location.href = config.viewPostUrl;
@@ -1536,7 +1942,14 @@
 		if (!section) {
 			return;
 		}
+		if (section[field] === value) {
+			return;
+		}
 
+		// One undo step per burst of typing, so document Undo and Redo see
+		// code edits too. A new burst also clears Redo, which used to stay
+		// lit and could replay old changes over the new ones.
+		checkpoint('field:' + section.uid + ':' + field);
 		section[field] = value;
 
 		if (field === 'content') {
@@ -1545,6 +1958,38 @@
 
 		queuePreviewRender(field === 'css' ? 1000 : 0);
 		queueAutosave();
+	}
+
+	/**
+	 * An edit from the canvas or the element panels.
+	 *
+	 * `checkpoint` marks the first change of a burst: only that one becomes an
+	 * undo step. CSS-only patches and plain HTML edits update the open frame in
+	 * place (tryLivePatch); anything else reloads it once the burst settles.
+	 */
+	function applySectionPatch(uid, patch, checkpoint, reloadContent) {
+		var index = indexOfUid(uid);
+		if (index < 0 || !patch) return;
+		if (checkpoint) pushHistory();
+		Object.assign(state.sections[index], patch);
+		if (index === state.selectedIndex) {
+			state.syncingEditors = true;
+			['content', 'css'].forEach(function(key) {
+				if (typeof patch[key] !== 'string') return;
+				var editorKey = key === 'content' ? 'html' : 'css';
+				var textarea = dom[editorKey === 'html' ? 'textareaHtml' : 'textareaCss'];
+				if (state.editors[editorKey]) setEditorValue(state.editors[editorKey], patch[key]);
+				else if (textarea) textarea.value = patch[key];
+			});
+			state.syncingEditors = false;
+		}
+		renderIndexList();
+		var keys = Object.keys(patch);
+		if (keys.length === 1 && keys[0] === 'css') queuePreviewRender(120);
+		else if (keys.every(function(key) { return key === 'content' || key === 'css'; })) queuePreviewRender(300, !!reloadContent);
+		else queuePreviewRender(0, true);
+		queueAutosave();
+		updateHistoryButtons();
 	}
 
 	// Document-level undo.
@@ -1585,7 +2030,27 @@
 	 * Field edits do not call this: CodeMirror already owns those, and pushing
 	 * a whole-document snapshot per keystroke would blow the budget.
 	 */
+	// A burst is a run of edits to one thing (one code field, one inline text
+	// edit) with less than BURST_IDLE ms between them. Its first edit takes the
+	// snapshot; the rest join it.
+	var BURST_IDLE = 800;
+	var burst = { key: '', timer: null };
+
+	function endBurst() {
+		if (burst.timer) window.clearTimeout(burst.timer);
+		burst.key = '';
+		burst.timer = null;
+	}
+
+	function checkpoint(key) {
+		if (burst.key !== key) pushHistory();
+		burst.key = key;
+		if (burst.timer) window.clearTimeout(burst.timer);
+		burst.timer = window.setTimeout(endBurst, BURST_IDLE);
+	}
+
 	function pushHistory() {
+		endBurst();
 		history.undo.push(snapshotDocument());
 		history.redo.length = 0;
 
@@ -1608,12 +2073,13 @@
 		state.selectedIndex = idx >= 0 ? idx : Math.min(state.selectedIndex, state.sections.length - 1);
 		if (state.selectedIndex < 0) state.selectedIndex = 0;
 		renderAll();
-		queuePreviewRender(0, true);
+		if (builderVisual) builderVisual.refresh();
 		queueAutosave();
 	}
 
 	function undoDocument() {
 		if (!history.undo.length) return false;
+		endBurst();
 		history.redo.push(snapshotDocument());
 		restoreSnapshot(history.undo.pop());
 		updateHistoryButtons();
@@ -1622,6 +2088,7 @@
 
 	function redoDocument() {
 		if (!history.redo.length) return false;
+		endBurst();
 		history.undo.push(snapshotDocument());
 		restoreSnapshot(history.redo.pop());
 		updateHistoryButtons();
@@ -1735,20 +2202,21 @@
 		queueAutosave();
 	}
 
-	function deleteSection(index, clipboardCut) {
+	function deleteSection(index, clipboardCut, undoNotice) {
 		if (index < 0 || index >= state.sections.length) {
-			return;
+			return false;
 		}
 
 		var section = state.sections[index];
 
-		// Cut already has a recoverable clipboard copy; Delete keeps its confirmation.
-		if ((isForeign(section) || useNavigator) && !clipboardCut) {
+		// Cut already has a recoverable clipboard copy, and the keyboard
+		// command offers Undo in a notice; Delete keeps its confirmation.
+		if ((isForeign(section) || useNavigator) && !clipboardCut && !undoNotice) {
 			if (!window.confirm(
 				(isLinked(section) ? 'Remove ' : 'Delete ') + getSectionDisplayName(section, index) + ' from this page?\n\n' +
 				'You can undo this in the current workspace.'
 			)) {
-				return;
+				return false;
 			}
 		}
 
@@ -1767,6 +2235,28 @@
 
 		renderAll();
 		queueAutosave();
+		return true;
+	}
+
+	/** A short notice with Undo, for actions that skip their confirmation. */
+	var undoNoticeTimer = null;
+	function showUndoNotice(text) {
+		if (!dom.shell) return;
+		var notice = dom.shell.querySelector('.md-pb-snackbar');
+		if (!notice) {
+			notice = document.createElement('div');
+			notice.className = 'md-pb-snackbar';
+			notice.setAttribute('role', 'status');
+			notice.innerHTML = '<span></span><button type="button" class="md-pb-button" data-role="snackbar-undo">Undo</button>' +
+				'<button type="button" class="md-pb-icon-btn" data-role="snackbar-close" aria-label="Dismiss" title="Dismiss">' + icon('x') + '</button>';
+			notice.querySelector('[data-role="snackbar-undo"]').addEventListener('click', function() { undoDocument(); notice.hidden = true; });
+			notice.querySelector('[data-role="snackbar-close"]').addEventListener('click', function() { notice.hidden = true; });
+			dom.shell.appendChild(notice);
+		}
+		notice.querySelector('span').textContent = text;
+		notice.hidden = false;
+		if (undoNoticeTimer) window.clearTimeout(undoNoticeTimer);
+		undoNoticeTimer = window.setTimeout(function() { notice.hidden = true; }, 8000);
 	}
 
 	function toggleCollapse(index) {
@@ -2083,7 +2573,7 @@
 			[dom.toggleCodeButton, 'code', 'Code'],
 			[dom.togglePreviewButton, 'eye', 'Canvas'],
 			[dom.libraryButton, 'books', 'Library'],
-			[dom.previewFrontendButton, 'external-link', 'Preview page'],
+			[dom.previewFrontendButton, 'external-link', config.themePreviewUrl ? 'Preview with unsaved changes' : 'View saved page'],
 			[dom.cancelButton, 'x', 'Close']
 		].forEach(function(control) {
 			if (!control[0]) return;
@@ -2560,7 +3050,10 @@
 		renderCurrentSectionToEditors();
 		refreshCodeEditors();
 		if (navigatorPanel) navigatorPanel.reveal();
-		queuePreviewRender(0, true); // force full render on structural changes
+		// tryLivePatch() compares every section with what the frame shows and
+		// reloads on any structural difference, so CSS-only and plain HTML
+		// differences (an undo of a style edit, say) skip the reload.
+		queuePreviewRender(0);
 		if (builderVisual) builderVisual.refresh();
 	}
 
@@ -3263,6 +3756,12 @@
 		renderAiMessages();
 	}
 
+	/** A failed request is a message to read, not code that was "not applied". */
+	function addAiError(text) {
+		state.aiMessages.push({ role: 'assistant', content: text, error: true });
+		renderAiMessages();
+	}
+
 	function renderAiMessages() {
 		if (!dom.aiMessages) return;
 		dom.aiMessages.innerHTML = '';
@@ -3281,6 +3780,10 @@
 
 			if (msg.role === 'user') {
 				bubble.textContent = msg.content;
+			} else if (msg.error) {
+				bubble.className += ' is-error';
+				bubble.setAttribute('role', 'alert');
+				bubble.textContent = msg.content;
 			} else {
 				var applied = Array.isArray(msg.applied) ? msg.applied : [];
 
@@ -3294,7 +3797,7 @@
 					status.textContent = 'Undone — the section is back as it was.';
 				} else {
 					status.className += ' is-undone';
-					status.textContent = 'Not applied — this section is not editable here.';
+					status.textContent = 'Not applied. ' + (msg.reason || 'Select a code section and try again.');
 				}
 
 				bubble.appendChild(status);
@@ -3358,15 +3861,15 @@
 		if (idx < 0) {
 			// The section was deleted while the request was in flight. Dropping
 			// the reply is correct; applying it somewhere else is not.
-			return null;
+			return { reason: 'The section this reply was for has been removed.' };
 		}
 
 		var section = state.sections[idx];
-		if (!section || isForeign(section) || isLinked(section)) {
-			return null;
-		}
+		if (!section) return { reason: 'The section this reply was for has been removed.' };
+		if (isForeign(section)) return { reason: getSectionDisplayName(section, idx) + ' is a visual (block) section. Select a code section, or convert this one to Code first.' };
+		if (isLinked(section)) return { reason: getSectionDisplayName(section, idx) + ' follows a library item. Detach a copy to edit its code here.' };
 
-		var tab = reqTab || getActiveTab();
+		var tab = reqTab || 'html';
 		var fieldMap = { html: 'content', css: 'css', js: 'js' };
 
 		// Extract bundled CSS/JS from HTML
@@ -3392,26 +3895,23 @@
 			}
 		};
 
-		var field = fieldMap[tab];
-		if (tab === 'css' || tab === 'js') {
-			setRightPaneMode(tab);
-		}
+		var changes = {};
+		changes[tab] = code;
+		if (extracted && extracted.hasCssTag) changes.css = extracted.css;
+		if (extracted && extracted.hasJsTag) changes.js = extracted.js;
 
-		setSectionFieldFromAi(tab, field, code);
-		undo.fields.push(tab);
+		// One document undo step for the whole reply, written to the section
+		// the request was about rather than whatever is selected now.
+		pushHistory();
+		Object.keys(changes).forEach(function(key) {
+			section[fieldMap[key]] = changes[key];
+			undo.fields.push(key);
+			if (idx === state.selectedIndex) setSectionFieldFromAi(key, changes[key]);
+		});
+		if (idx === state.selectedIndex && (tab === 'css' || tab === 'js')) setRightPaneMode(tab);
 
-		if (extracted && extracted.hasBundle) {
-			if (extracted.hasCssTag) {
-				setSectionFieldFromAi('css', 'css', extracted.css);
-				undo.fields.push('css');
-			}
-			if (extracted.hasJsTag) {
-				setSectionFieldFromAi('js', 'js', extracted.js);
-				undo.fields.push('js');
-			}
-		}
-
-		queuePreviewRender();
+		renderIndexList();
+		queuePreviewRender(0, tab === 'html');
 		queueAutosave();
 
 		return undo;
@@ -3430,6 +3930,7 @@
 		}
 
 		var section = state.sections[idx];
+		pushHistory();
 		section.content = undo.before.content;
 		section.css = undo.before.css;
 		section.js = undo.before.js;
@@ -3496,9 +3997,11 @@
 			noOpt.selected = true;
 			dom.aiModelSelect.appendChild(noOpt);
 			dom.aiModelSelect.disabled = true;
-			dom.aiModelSelect.title = 'Add an API key in Settings \u2192 Page Blocks.';
+			dom.aiModelSelect.title = 'Add an API key in Page Blocks settings.';
+			setAiAvailable(false);
 			return;
 		}
+		setAiAvailable(true);
 
 		// The list only offers providers this site has a key for, so the
 		// configured default can be absent. The select would then show its
@@ -3508,6 +4011,45 @@
 			dom.aiModelSelect.selectedIndex = 0;
 		}
 		state.aiModel = dom.aiModelSelect.value;
+	}
+
+	function aiSettingsUrl() {
+		if (config.aiSettingsUrl) return config.aiSettingsUrl;
+		// admin-ajax.php sits next to admin.php, where the settings page lives.
+		var ajax = String(config.saveEndpoint || '');
+		return config.canManageLibrary !== false && /admin-ajax\.php$/.test(ajax) ? ajax.replace(/admin-ajax\.php$/, 'admin.php?page=gt_pb_settings') : '';
+	}
+
+	/** Without a key, sending can only fail: say how to add one instead. */
+	function setAiAvailable(available) {
+		state.aiAvailable = available;
+		if (dom.aiGenerateButton) {
+			dom.aiGenerateButton.disabled = !available || state.aiBusy;
+			dom.aiGenerateButton.title = available ? 'Send (Enter)' : 'Add an API key to use the assistant';
+		}
+		if (dom.aiInput) dom.aiInput.disabled = !available;
+		if (!dom.aiPanel) return;
+		var notice = dom.aiPanel.querySelector('.md-pb-ai-key-notice');
+		if (available) { if (notice) notice.remove(); return; }
+		if (notice) return;
+		notice = document.createElement('div');
+		notice.className = 'md-pb-ai-key-notice';
+		notice.setAttribute('role', 'note');
+		var url = aiSettingsUrl();
+		var text = document.createElement('p');
+		text.textContent = url ? 'The assistant needs an OpenAI, Anthropic or Google API key. Add one in Page Blocks settings, then reload the builder.' : 'The assistant needs an API key. Ask a site administrator to add one in Page Blocks settings.';
+		notice.appendChild(text);
+		if (url) {
+			var link = document.createElement('a');
+			link.href = url;
+			link.target = '_blank';
+			link.rel = 'noopener';
+			link.className = 'md-pb-button';
+			link.textContent = 'Open AI settings';
+			notice.appendChild(link);
+		}
+		var messages = dom.aiPanel.querySelector('[data-role="ai-messages"]');
+		dom.aiPanel.insertBefore(notice, messages);
 	}
 
 	function hasAiGeneratedId(attributes) {
@@ -3546,9 +4088,7 @@
 		return result;
 	}
 
-	function setSectionFieldFromAi(editorKey, field, value) {
-		updateCurrentSectionField(field, value);
-
+	function setSectionFieldFromAi(editorKey, value) {
 		var editor = state.editors[editorKey];
 		var cm = editor && editor.codemirror ? editor.codemirror : null;
 		if (cm && typeof cm.setValue === 'function') {
@@ -3608,7 +4148,7 @@
 			return;
 		}
 
-		if (state.aiBusy) return;
+		if (state.aiBusy || state.aiAvailable === false) return;
 
 		var prompt = dom.aiInput ? dom.aiInput.value.trim() : '';
 		if (!prompt) return;
@@ -3639,6 +4179,7 @@
 		// Build conversation history for multi-turn (exclude current message)
 		var history = [];
 		for (var i = 0; i < state.aiMessages.length - 1; i++) {
+			if (state.aiMessages[i].error) continue;
 			history.push({
 				role: state.aiMessages[i].role,
 				content: state.aiMessages[i].content
@@ -3681,7 +4222,7 @@
 		function resetAiUi() {
 			state.aiBusy = false;
 			state.aiXhr = null;
-			if (dom.aiGenerateButton) dom.aiGenerateButton.disabled = false;
+			if (dom.aiGenerateButton) dom.aiGenerateButton.disabled = state.aiAvailable === false;
 			if (thinkingEl && thinkingEl.parentNode) thinkingEl.remove();
 			// Clear selection after first use
 			state.aiSelection = '';
@@ -3696,13 +4237,13 @@
 			try {
 				result = JSON.parse(xhr.responseText);
 			} catch (e) {
-				addAiMessage('assistant', 'Error: Invalid response from server.');
+				addAiError('Error: Invalid response from server.');
 				return;
 			}
 
 			if (!result || !result.success) {
 				var errMsg = (result && result.data && result.data.message) || 'Unknown error';
-				addAiMessage('assistant', 'Error: ' + errMsg);
+				addAiError('Error: ' + errMsg);
 				return;
 			}
 
@@ -3715,23 +4256,25 @@
 			// and into the editor beside it was work the builder can do, and
 			// the preview updates on its own — which is the answer the author
 			// actually wanted to look at. Undo is one click away.
-			var undo = applyAiCode(code, reqUid, reqTab);
+			var result = applyAiCode(code, reqUid, reqTab);
+			var undo = result && result.fields ? result : null;
 
 			state.aiMessages.push({
 				role: 'assistant',
 				content: code,
 				undo: undo,
+				reason: result && result.reason || '',
 				applied: undo ? undo.fields.slice() : []
 			});
 			renderAiMessages();
 		};
 		xhr.onerror = function() {
 			resetAiUi();
-			addAiMessage('assistant', 'Error: Network request failed.');
+			addAiError('Error: Network request failed.');
 		};
 		xhr.ontimeout = function() {
 			resetAiUi();
-			addAiMessage('assistant', 'Error: Request timed out. Try a shorter prompt or faster model.');
+			addAiError('Error: Request timed out. Try a shorter prompt or faster model.');
 		};
 		xhr.send(formData);
 	}
@@ -3890,13 +4433,13 @@
 				'</div>' +
 				'<div class="md-pb-topbar-actions">' +
 					'<button type="button" class="md-pb-button md-pb-button-primary" data-role="apply">Save</button>' +
-					'<button type="button" class="md-pb-button md-pb-button-preview" data-role="preview-frontend">Preview</button>' +
+					'<button type="button" class="md-pb-button md-pb-button-preview" data-role="preview-frontend" title="Open a preview of this page with your unsaved changes">Preview</button>' +
 				'</div>' +
 				'<div class="md-pb-topbar-right">' +
 					'<button type="button" class="md-pb-button" data-role="performance">Performance</button>' +
 					(config.libraryEnabled && config.restUrl ? '<button type="button" class="md-pb-button" data-role="library" title="Section library">' + icon('books') + 'Library</button>' : '') +
 					'<button type="button" class="md-pb-button" data-role="page-settings" title="Page settings, template, import and export">' + icon('settings') + 'Page Settings</button>' +
-					'<button type="button" class="md-pb-button" data-role="shortcuts" title="Keyboard shortcuts">?</button>' +
+					'<button type="button" class="md-pb-button" data-role="shortcuts" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>' +
 					'<button type="button" class="md-pb-button" data-role="cancel">Close</button>' +
 				'</div>' +
 			'</div>' +
@@ -3905,19 +4448,19 @@
 					'<div class="md-pb-ai-header">' +
 						'<span class="md-pb-ai-title">AI Assistant</span>' +
 						'<div class="md-pb-ai-header-actions">' +
-							'<button type="button" class="md-pb-icon-btn" data-role="ai-new-chat" title="New chat">+</button>' +
-							'<button type="button" class="md-pb-icon-btn" data-role="ai-close" title="Close">&times;</button>' +
+							'<button type="button" class="md-pb-icon-btn" data-role="ai-new-chat" title="New chat" aria-label="Start a new AI chat">' + icon('plus') + '</button>' +
+							'<button type="button" class="md-pb-icon-btn" data-role="ai-close" title="Close" aria-label="Close AI Assistant">' + icon('x') + '</button>' +
 						'</div>' +
 					'</div>' +
 					'<div class="md-pb-ai-model-row">' +
-						'<select class="md-pb-ai-model-select" data-role="ai-model-select"></select>' +
+						'<select class="md-pb-ai-model-select" data-role="ai-model-select" aria-label="AI model"></select>' +
 						'<button type="button" class="md-pb-ai-page-btn" data-role="ai-include-page" aria-pressed="false" ' +
 							'title="Send every section\u2019s HTML, CSS and JS with the prompt">' + icon('stack-2') + 'Whole page</button>' +
 						'<span class="md-pb-ai-selection-badge" data-role="ai-selection-badge" style="display:none">Selection</span>' +
 					'</div>' +
 					'<div class="md-pb-ai-messages" data-role="ai-messages"></div>' +
 					'<div class="md-pb-ai-input-area">' +
-						'<textarea class="md-pb-ai-input" data-role="ai-input" placeholder="Describe what to build or change..." rows="2" spellcheck="false"></textarea>' +
+						'<textarea class="md-pb-ai-input" data-role="ai-input" placeholder="Describe what to build or change..." rows="2" spellcheck="false" aria-label="Message to the AI Assistant"></textarea>' +
 						'<button type="button" class="md-pb-ai-send-btn" data-role="ai-generate" title="Send (Enter)" aria-label="Send">' + icon('send') + '</button>' +
 					'</div>' +
 				'</aside>' +
@@ -4428,11 +4971,11 @@
 		bindButtonActivation(dom.applyButton, activateApply);
 
 		if (dom.previewFrontendButton) {
-			dom.previewFrontendButton.addEventListener('click', function() {
-				if (config.viewPostUrl) {
-					window.open(config.viewPostUrl, '_blank');
-				}
-			});
+			dom.previewFrontendButton.addEventListener('click', openUnsavedPreview);
+			if (!config.themePreviewUrl && !useNavigator) {
+				dom.previewFrontendButton.textContent = 'View saved page';
+				dom.previewFrontendButton.title = 'Open the saved page. Save first to see your changes there.';
+			}
 		}
 
 		if (dom.toggleCodeButton) {
@@ -4628,11 +5171,11 @@
 				return;
 			}
 
-			if (isMeta && key === 'z') {
+			if (isMeta && !event.altKey && (key === 'z' || (key === 'y' && !event.shiftKey))) {
 				// Below the isInputTarget bail on purpose: inside a code pane
 				// Cmd+Z belongs to CodeMirror. Out here it owns the document.
 				event.preventDefault();
-				if (event.shiftKey) {
+				if (event.shiftKey || key === 'y') {
 					redoDocument();
 				} else {
 					undoDocument();
@@ -4640,7 +5183,14 @@
 				return;
 			}
 
-			if (isMeta && key === 'b') {
+			// Section commands use Alt+Shift (Option+Shift on a Mac) and the
+			// physical key: Cmd+N and Cmd+D belong to the browser, Cmd+B is Bold
+			// while editing text, and Cmd+Backspace deleted a whole section on
+			// a stray keystroke. Option changes event.key on a Mac, so read
+			// event.code.
+			var sectionKey = event.altKey && event.shiftKey && !isMeta ? String(event.code || '') : '';
+
+			if (sectionKey === 'KeyV') {
 				event.preventDefault();
 				var viewports = ['desktop', '992', '768', '480', '360'];
 				var currentIdx = viewports.indexOf(state.previewViewport);
@@ -4650,21 +5200,24 @@
 				return;
 			}
 
-			if (isMeta && key === 'n') {
+			if (sectionKey === 'KeyN') {
 				event.preventDefault();
 				openSectionPicker();
 				return;
 			}
 
-			if (isMeta && key === 'd') {
+			if (sectionKey === 'KeyD') {
 				event.preventDefault();
 				duplicateSection(state.selectedIndex);
 				return;
 			}
 
-			if (isMeta && key === 'backspace') {
+			if (sectionKey === 'Backspace' || sectionKey === 'Delete') {
 				event.preventDefault();
-				deleteSection(state.selectedIndex);
+				// No confirm here: the section goes, and Undo is one click away
+				// in the notice and on Cmd+Z.
+				var removed = getSectionDisplayName(getCurrentSection(), state.selectedIndex);
+				if (deleteSection(state.selectedIndex, false, true)) showUndoNotice('Deleted ' + removed + '.');
 				return;
 			}
 
@@ -4777,8 +5330,9 @@
 				return;
 			}
 
-			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'd') {
+			if (event.altKey && event.shiftKey && event.code === 'KeyD') {
 				event.preventDefault();
+				event.stopPropagation();
 				duplicateSection(index);
 			}
 		});
@@ -4799,6 +5353,11 @@
 	// Keyboard Shortcuts Overlay
 	// -------------------------------------------------------------------------
 
+	/** The one close control every builder dialog uses. */
+	function modalCloseButton(label, attributes) {
+		return '<button type="button" class="md-pb-icon-btn md-pb-modal-close" ' + attributes + ' aria-label="' + escapeAttribute(label) + '" title="Close">' + icon('x') + '</button>';
+	}
+
 	function showShortcutsOverlay() {
 		var existing = document.getElementById('md-pb-shortcuts-overlay');
 		if (existing) {
@@ -4813,22 +5372,27 @@
 		var isMac = navigator.platform.indexOf('Mac') !== -1;
 		var mod = isMac ? '\u2318' : 'Ctrl';
 
+		var alt = isMac ? '\u2325' : 'Alt';
+		var shift = isMac ? '\u21e7' : 'Shift';
 		var shortcuts = [
-			[mod + '+S', 'Save sections'],
-			[mod + '+K', 'Toggle AI prompt'],
-			[mod + '+N', 'Add section after current'],
-			[mod + '+D', 'Duplicate section'],
+			[mod + '+S', 'Save'],
+			[mod + '+Z', 'Undo'],
+			[mod + '+' + shift + '+Z' + (isMac ? '' : ' / Ctrl+Y'), 'Redo'],
+			[mod + '+K', 'Open the AI Assistant'],
+			[alt + '+' + shift + '+N', 'Add a section after the current one'],
+			[alt + '+' + shift + '+D', 'Duplicate section'],
+			[alt + '+' + shift + '+Backspace', 'Delete section (Undo brings it back)'],
 			[mod + '+C', 'Copy selected element or section'],
 			[mod + '+X', 'Cut selected element or section'],
 			[mod + '+V', 'Paste copied elements or sections'],
-			[mod + '+Backspace', 'Delete section'],
-			[mod + '+B', 'Cycle viewport size'],
-			['Alt+\u2191', 'Move section up'],
-			['Alt+\u2193', 'Move section down'],
-			['Alt+1', 'Focus HTML editor'],
-			['Alt+2', 'Focus CSS editor'],
-			['Alt+3', 'Focus JS editor'],
-			['Escape', 'Close AI / overlays'],
+			[alt + '+' + shift + '+V', 'Cycle preview width'],
+			[alt + '+\u2191', 'Move section up'],
+			[alt + '+\u2193', 'Move section down'],
+			[alt + '+1', 'Focus HTML editor'],
+			[alt + '+2', 'Focus CSS editor'],
+			[alt + '+3', 'Focus JS editor'],
+			['Enter', 'Keep a text edit on the canvas'],
+			['Escape', 'Cancel a text edit, close AI and dialogs']
 		];
 
 		var rows = shortcuts.map(function(s) {
@@ -4836,10 +5400,10 @@
 				'<td class="md-pb-kbd-label">' + s[1] + '</td></tr>';
 		}).join('');
 
-		overlay.innerHTML = '<div class="md-pb-modal" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">' +
+		overlay.innerHTML = '<div class="md-pb-modal" role="dialog" aria-modal="true" aria-labelledby="md-pb-shortcuts-title">' +
 			'<div class="md-pb-modal-header">' +
-				'<h2 class="md-pb-modal-title">Keyboard Shortcuts</h2>' +
-				'<button type="button" class="md-pb-icon-btn" id="md-pb-shortcuts-close" title="Close">&times;</button>' +
+				'<h2 class="md-pb-modal-title" id="md-pb-shortcuts-title">Keyboard shortcuts</h2>' +
+				modalCloseButton('Close keyboard shortcuts', 'id="md-pb-shortcuts-close"') +
 			'</div>' +
 			'<div class="md-pb-modal-body"><table class="md-pb-kbd-table">' + rows + '</table></div>' +
 			'</div>';
@@ -4858,7 +5422,7 @@
 		}
 
 		overlay.addEventListener('click', function(e) {
-			if (e.target === overlay || e.target.id === 'md-pb-shortcuts-close') {
+			if (e.target === overlay || (e.target.closest && e.target.closest('#md-pb-shortcuts-close'))) {
 				closeOverlay();
 			}
 		});
@@ -4883,10 +5447,54 @@
 		});
 		// A literal '<' must not close the style element, even in authored comments.
 		var css = String(item.css || '').replace(/</g, '\\3c ');
+		// Theme stylesheets from this site only, so the preview uses the
+		// page's own fonts and colors without opening it to anything else.
+		var origins = [], links = '', theme = themePreviewStyles();
+		theme.styleUrls.forEach(function(url) {
+			try {
+				var parsed = new window.URL(url, window.location.href);
+				if (parsed.origin !== window.location.origin) return;
+				if (origins.indexOf(parsed.origin) === -1) origins.push(parsed.origin);
+				links += '<link rel="stylesheet" href="' + escapeAttribute(parsed.href) + '">';
+			} catch (error) {}
+		});
+		var allowed = origins.join(' ');
+		var inline = theme.inlineStyles.map(function(style) { return '<style>' + escapeClosingTag(style, 'style') + '</style>'; }).join('');
 		return '<!doctype html><html><head><meta charset="utf-8">' +
-			'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; img-src https: http: data:; font-src \'none\'; base-uri \'none\'; form-action \'none\'">' +
-			'<style>html{background:#fff;color:#202020;font:16px/1.5 system-ui,sans-serif}body{margin:0;padding:24px;overflow-wrap:anywhere}*,*:before,*:after{box-sizing:border-box}img,video,svg{max-width:100%;height:auto}a{color:inherit}h1,h2,h3{line-height:1.2}</style>' +
-			'<style>' + css + '</style></head><body>' + template.innerHTML + '</body></html>';
+			'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'' + (allowed ? ' ' + allowed : '') + '; img-src https: http: data:; font-src ' + (allowed ? allowed + ' data:' : '\'none\'') + '; base-uri \'none\'; form-action \'none\'">' +
+			(links ? '' : '<style>html{background:#fff;color:#202020;font:16px/1.5 system-ui,sans-serif}</style>') + links + inline +
+			'<style>html{background:#fff}body{margin:0;padding:24px;overflow-wrap:anywhere}*,*:before,*:after{box-sizing:border-box}img,video,svg{max-width:100%;height:auto}</style>' +
+			'<style>' + css + '</style></head><body class="' + escapeAttribute(theme.bodyClasses.join(' ')) + '">' + template.innerHTML + '</body></html>';
+	}
+
+	/**
+	 * The stylesheets the theme preview is using right now: linked sheets and
+	 * the theme's inline styles (fonts, global style variables), without the
+	 * builder's own. Falls back to the configured preview assets.
+	 */
+	function themePreviewStyles() {
+		var doc = previewDocument();
+		var result = { styleUrls: [], inlineStyles: [], bodyClasses: previewBodyClasses() };
+		if (doc && doc.head) {
+			Array.prototype.forEach.call(doc.querySelectorAll('link[rel~="stylesheet"][href], style'), function(node) {
+				if (node.tagName === 'LINK') { if (!node.disabled && result.styleUrls.indexOf(node.href) === -1) result.styleUrls.push(node.href); return; }
+				var id = node.id || '', css = node.textContent || '';
+				if (/^(md-pb-|gt-page-block-css|pbv-)/.test(id) || /pb-canvas|data-pb-|data-pbv|contenteditable/.test(css)) return;
+				result.inlineStyles.push(css);
+			});
+			var classes = String(doc.body.className || '').split(/\s+/).filter(function(name) { return /^[\w-]+$/.test(name) && !/^pb-/.test(name); });
+			if (classes.length) result.bodyClasses = classes;
+		}
+		if (!result.styleUrls.length && !result.inlineStyles.length) {
+			result.styleUrls = (state.previewAssets.styleUrls || []).slice();
+			result.inlineStyles = (state.previewAssets.inlineStyles || []).slice();
+		}
+		return result;
+	}
+
+	function previewBodyClasses() {
+		var classes = Array.isArray(config.previewBodyClasses) ? config.previewBodyClasses : config.previewBodyClasses && typeof config.previewBodyClasses === 'object' ? Object.values(config.previewBodyClasses) : typeof config.previewBodyClasses === 'string' ? config.previewBodyClasses.split(/\s+/) : [];
+		return classes.filter(function(name) { return typeof name === 'string' && /^[\w-]+$/.test(name); });
 	}
 
 	function searchLibraryItems(query, signal) {
@@ -4917,7 +5525,7 @@
 		overlay.innerHTML = '<div class="md-pb-modal pb-library-dialog" role="dialog" aria-modal="true" aria-labelledby="pb-library-title">' +
 			'<div class="md-pb-modal-header"><div><h2 id="pb-library-title" class="md-pb-modal-title">Section library</h2>' +
 			'<p class="pb-library-caption">Choose a section, preview it, then add it to your page.</p></div>' +
-			'<button type="button" class="md-pb-icon-btn" data-library-close aria-label="Close section library" title="Close">&times;</button></div>' +
+			modalCloseButton('Close section library', 'data-library-close') + '</div>' +
 			(starters ? '<div class="gt-pbb-library-tabs" role="tablist" aria-label="Section library">' +
 				'<button type="button" class="gt-pbb-library-tab" id="pb-library-saved-tab" role="tab" aria-selected="true" aria-controls="pb-library-saved">' + icon('books') + 'Saved Sections</button>' +
 				'<button type="button" class="gt-pbb-library-tab" id="pb-library-starters-tab" role="tab" aria-selected="false" aria-controls="pb-library-starters" tabindex="-1">' + icon('layout') + 'Starter Sections</button></div>' : '') +
@@ -4927,7 +5535,7 @@
 			'<label><span class="pb-library-sr-only">Sort library</span><select data-library-sort><option value="updated_at">Recently updated</option><option value="title">Name A–Z</option></select></label></div>' +
 			'<div class="pb-library-workspace"><div class="pb-library-browser"><p class="pb-library-status" role="status" aria-live="polite" data-library-status></p>' +
 			'<div class="pb-library-list" data-library-list aria-label="Library sections"></div>' +
-			'<div class="pb-library-pagination"><button type="button" class="md-pb-button" data-library-prev>Previous</button><span data-library-page></span><button type="button" class="md-pb-button" data-library-next>Next</button></div></div>' +
+			'<div class="pb-library-pagination" data-library-pagination hidden><button type="button" class="md-pb-button" data-library-prev>Previous</button><span data-library-page></span><button type="button" class="md-pb-button" data-library-next>Next</button></div></div>' +
 			'<div class="pb-library-detail" data-library-detail aria-live="polite"></div></div></div>' +
 			(starters ? '<div class="pb-library-panel" id="pb-library-starters" role="tabpanel" aria-labelledby="pb-library-starters-tab" hidden><div data-library-starters></div></div>' : '') +
 			'<div class="pb-library-footer"><div class="pb-library-save"><button type="button" class="md-pb-button" data-library-save-toggle aria-expanded="false">Save this section…</button>' +
@@ -4943,6 +5551,7 @@
 		var previous = overlay.querySelector('[data-library-prev]');
 		var next = overlay.querySelector('[data-library-next]');
 		var pageLabel = overlay.querySelector('[data-library-page]');
+		var pagination = overlay.querySelector('[data-library-pagination]');
 		var saveToggle = overlay.querySelector('[data-library-save-toggle]');
 		var saveForm = overlay.querySelector('[data-library-save-form]');
 		var saveStatus = overlay.querySelector('[data-library-save-status]');
@@ -4987,6 +5596,23 @@
 			detail.innerHTML = '<div class="pb-library-empty"></div>';
 			detail.firstChild.textContent = message;
 		}
+		/** The preview pane explains an empty result instead of asking for a choice. */
+		function emptyLibrary(query) {
+			detail.innerHTML = '';
+			var box = document.createElement('div'); box.className = 'pb-library-empty';
+			var title = document.createElement('strong');
+			title.textContent = query ? 'No saved sections match “' + query + '”.' : 'No saved sections yet';
+			var text = document.createElement('p');
+			text.textContent = query ? 'Try another word, or clear the search.' : 'Save a code section from this page with “Save this section…” below, and it appears here for every page.';
+			box.append(title, text);
+			if (starters && !query) {
+				var browse = document.createElement('button'); browse.type = 'button'; browse.className = 'md-pb-button';
+				browse.textContent = 'Browse starter sections';
+				browse.addEventListener('click', function() { var tab = overlay.querySelector('#pb-library-starters-tab'); if (tab) { tab.click(); tab.focus(); } });
+				box.appendChild(browse);
+			}
+			detail.appendChild(box);
+		}
 		function messageWithRetry(container, message, retry) {
 			container.innerHTML = '';
 			var text = document.createElement('p'); text.className = 'pb-library-error'; text.textContent = message; container.appendChild(text);
@@ -5015,6 +5641,7 @@
 		}
 		if (starters) {
 			var picker = overlay.querySelector('[data-library-starters]');
+			var themeStyles = themePreviewStyles();
 			var tabs = Array.from(overlay.querySelectorAll('[role="tab"]'));
 			var panels = tabs.map(function(tab) { return overlay.querySelector('#' + tab.getAttribute('aria-controls')); });
 			var saveControls = overlay.querySelector('.pb-library-save');
@@ -5028,6 +5655,11 @@
 					return state.sections.concat({ className: visibleClasses });
 				},
 				knownClasses: config.cssClasses,
+				// Previews use the theme's stylesheets, like the canvas, so a
+				// starter shows in the page's own type and colors.
+				styleUrls: themeStyles.styleUrls,
+				inlineStyles: themeStyles.inlineStyles,
+				bodyClasses: themeStyles.bodyClasses,
 				onInsert: insertSection
 			};
 			function selectTab(index) {
@@ -5104,7 +5736,7 @@
 			detailRequest++;
 			list.innerHTML = ''; list.setAttribute('aria-busy', 'true');
 			status.textContent = 'Loading sections…'; previous.disabled = true; next.disabled = true; pageLabel.textContent = '';
-			placeholder('Choose a section to preview.');
+			placeholder('Loading…');
 			if (!restRoot) { status.textContent = 'The library is unavailable on this site.'; list.removeAttribute('aria-busy'); return; }
 			var query = search.value.trim();
 			var url = restRoot + '/blocks?status=publish&context=summary&per_page=' + perPage + '&page=' + page + '&search=' + encodeURIComponent(query) + '&orderby=' + sort.value + '&order=' + (sort.value === 'title' ? 'asc' : 'desc');
@@ -5121,6 +5753,9 @@
 				previous.disabled = page <= 1;
 				next.disabled = Number.isFinite(totalPages) ? page >= totalPages : items.length < perPage;
 				pageLabel.textContent = 'Page ' + page + (Number.isFinite(totalPages) && totalPages ? ' of ' + totalPages : '');
+				// One page or none: there is nowhere to page to.
+				pagination.hidden = !items.length || (previous.disabled && next.disabled);
+				if (!items.length) emptyLibrary(query);
 				items.forEach(function(item) {
 					var button = document.createElement('button'); button.type = 'button'; button.className = 'pb-library-item'; button.dataset.libraryId = item.id; button.setAttribute('aria-pressed', 'false');
 					var name = document.createElement('strong'); name.textContent = item.title || 'Untitled section'; button.appendChild(name);
@@ -5144,7 +5779,7 @@
 			// Invalidate immediately; an old response may arrive before debounce fires.
 			listRequest++; detailRequest++; page = 1;
 			list.innerHTML = ''; status.textContent = 'Searching…'; previous.disabled = true; next.disabled = true;
-			placeholder('Choose a section to preview.');
+			placeholder('Searching…');
 			searchTimer = window.setTimeout(loadLibraryList, 250);
 		});
 		sort.addEventListener('change', function() { if (searchTimer) window.clearTimeout(searchTimer); page = 1; loadLibraryList(); });
@@ -5210,10 +5845,10 @@
 		if (missingTemplate) templateOptions = '<option value="' + escapeAttribute(state.pageTemplate) + '" selected>Current template unavailable (' + escapeHtml(state.pageTemplate) + ')</option>' + templateOptions;
 
 		overlay.innerHTML =
-			'<div class="md-pb-modal" role="dialog" aria-modal="true" aria-label="Page settings">' +
+			'<div class="md-pb-modal" role="dialog" aria-modal="true" aria-labelledby="md-pb-settings-title">' +
 				'<div class="md-pb-modal-header">' +
-					'<h2 class="md-pb-modal-title">Page Settings</h2>' +
-					'<button type="button" class="md-pb-icon-btn" data-role="settings-close" title="Close">&times;</button>' +
+					'<h2 class="md-pb-modal-title" id="md-pb-settings-title">Page settings</h2>' +
+					modalCloseButton('Close page settings', 'data-role="settings-close"') +
 				'</div>' +
 				'<div class="md-pb-modal-body">' +
 					'<div class="md-pb-field">' +
@@ -5524,15 +6159,9 @@
 				getPreviewViewport: function() { return state.previewViewport; },
 				onElementSelected: function() { if (navigatorPanel) navigatorPanel.reveal(); },
 				onChange: function(uid, patch, checkpoint) {
-					var index = indexOfUid(uid); if (index < 0) return;
-					if (checkpoint) pushHistory(); Object.assign(state.sections[index], patch);
-					if (index === state.selectedIndex) {
-						state.syncingEditors = true;
-						['content','css'].forEach(function(key) { if (typeof patch[key] !== 'string') return; var editorKey = key === 'content' ? 'html' : 'css'; if (state.editors[editorKey]) setEditorValue(state.editors[editorKey],patch[key]); else if (dom[editorKey === 'html' ? 'textareaHtml' : 'textareaCss']) dom[editorKey === 'html' ? 'textareaHtml' : 'textareaCss'].value = patch[key]; });
-						state.syncingEditors = false;
-					}
-					renderIndexList(); queuePreviewRender(0, true); queueAutosave();
+					applySectionPatch(uid, patch, checkpoint);
 				},
+				onGridChange: setGridOverlay,
 				addSection: function(serialized, afterUid, label) {
 					if (useNavigator) return insertOutlineSection({
 						kind: 'foreign', blockName: 'core/group', label: label || 'Group',
@@ -5558,16 +6187,23 @@
 				container: visualHost,
 				getSections: function() { return state.sections; },
 				getFrame: function() { return dom.previewFrame; },
-				selectSection: function(uid) { var index = indexOfUid(uid); if (index !== state.selectedIndex) selectSectionFromPreview(index, true); },
+				// No canvas-editor clear here: its clear message would end the
+				// inline text edit a double-click is about to start. The bridge
+				// hides its own box for code-section selections instead.
+				selectSection: function(uid) {
+					var index = indexOfUid(uid);
+					if (index !== state.selectedIndex) selectSectionFromPreview(index, true);
+				},
+				legacyInspector: dom.canvasInspector,
+				isEnabled: function() { return state.visualMode && state.previewLayout !== 'interactive'; },
 				onChange: function(uid, patch, checkpoint) {
-					var index = indexOfUid(uid); if (index < 0) return;
-					if (checkpoint) pushHistory(); Object.assign(state.sections[index], patch);
-					if (index === state.selectedIndex) {
-						state.syncingEditors = true;
-						['content','css'].forEach(function(key) { if (typeof patch[key] !== 'string') return; var editorKey = key === 'content' ? 'html' : 'css'; if (state.editors[editorKey]) setEditorValue(state.editors[editorKey], patch[key]); else if (dom[editorKey === 'html' ? 'textareaHtml' : 'textareaCss']) dom[editorKey === 'html' ? 'textareaHtml' : 'textareaCss'].value = patch[key]; });
-						state.syncingEditors = false;
-					}
-					renderIndexList(); queuePreviewRender(0, true); queueAutosave();
+					// The element panels own this selection now; a stale canvas
+					// selection would keep drawing its box on the old element.
+					var canvasSelection = canvasEditor && canvasEditor.getSelection && canvasEditor.getSelection();
+					if (canvasSelection && canvasSelection.sectionUid === uid && canvasSelection.sourcePath) canvasEditor.clearSelection();
+					// Element edits can restructure the section: debounce a full
+					// render. CSS alone is swapped into the open frame.
+					applySectionPatch(uid, patch, checkpoint, true);
 				},
 				getEditor: function(tab) { var editor = state.editors[tab]; return editor && editor.codemirror ? editor.codemirror : null; },
 				showCode: function(tab) {
@@ -5586,11 +6222,23 @@
 		var draft = getAutosaveDraft();
 		hydrateSections(initial);
 		savedDocument = currentDocumentFingerprint();
+		serverBaseline = { contentHash: config.contentHash, metadataHash: config.metadataHash };
 
-		if (draft && window.confirm('An unsaved draft was recovered. Restore it?\n\nChoose Cancel to discard this draft and open the saved page.')) {
+		// A draft that matches the saved page is not unsaved work: it was left
+		// behind by an unload, a save in another tab, or edits undone. Offering
+		// it again on every load is what kept the conflict warning coming back.
+		if (draft && draftMatchesSaved(draft)) {
+			clearAutosaveDraft();
+			draft = null;
+		}
+		var draftIsOlder = !!draft && typeof draft.contentHash === 'string' && (draft.contentHash !== config.contentHash || !!(config.metadataHash && draft.metadataHash && draft.metadataHash !== config.metadataHash));
+
+		if (draft && window.confirm(draftIsOlder
+			? 'An unsaved draft was recovered, but this page has been saved since the draft started. Restore the draft anyway?\n\nChoose Cancel to discard the draft and open the saved page.'
+			: 'An unsaved draft was recovered. Restore it?\n\nChoose Cancel to discard this draft and open the saved page.')) {
 			draftMissingBaseline = typeof draft.contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(draft.contentHash);
 			if (config.metadataHash && (typeof draft.metadataHash !== 'string' || !/^[a-f0-9]{64}$/.test(draft.metadataHash))) draftMissingBaseline = true;
-			draftConflict = !draftMissingBaseline && (draft.contentHash !== config.contentHash || (config.metadataHash && draft.metadataHash !== config.metadataHash));
+			draftConflict = !draftMissingBaseline && (draft.contentHash !== config.contentHash || !!(config.metadataHash && draft.metadataHash !== config.metadataHash));
 			if (!draftMissingBaseline) {
 				config.contentHash = draft.contentHash;
 				if (config.metadataHash) config.metadataHash = draft.metadataHash;
@@ -5599,7 +6247,8 @@
 			state.removedForeign = Number.isInteger(draft.removedForeign) && draft.removedForeign >= 0 ? draft.removedForeign : 0;
 			hydrateSections(draft.sections);
 			queueAutosave();
-			if (dom.saveStatus) dom.saveStatus.textContent = draftRecoveryMessage() || (documentDirty ? 'Recovered draft · unsaved changes' : 'All changes saved');
+			if (dom.saveStatus && !draftRecoveryMessage()) dom.saveStatus.textContent = documentDirty ? 'Recovered draft · unsaved changes' : 'All changes saved';
+			renderDraftNotice();
 		} else {
 			if (draft) {
 				clearAutosaveDraft();

@@ -28,13 +28,13 @@ test('Auto insertion goes after the selected sibling while preserving subsequent
  assert.equal(b.tree().innerBlocks[2].attributes.content,'Your heading');assert.equal(b.tree().innerBlocks[3].attributes.content,'Keep last');
 });
 test('color picker and named theme swatches use the same saved style controls',t=>{
- const b=mount(t,1200,undefined,{themePalette:[{slug:'brand',name:'Brand blue',color:'#123456'}]});b.select('0.1');b.doc.querySelector('[aria-label="Text color: Brand blue"]').click();assert.equal(b.tree().innerBlocks[1].attributes.style.color.text,'var(--wp--preset--color-brand)');
+ const b=mount(t,1200,undefined,{themePalette:[{slug:'brand',name:'Brand blue',color:'#123456'}]});b.select('0.1');b.doc.querySelector('[aria-label="Text color: Brand blue"]').click();assert.equal(b.tree().innerBlocks[1].attributes.style.color.text,'var(--wp--preset--color--brand)');
  const picker=b.doc.querySelector('[aria-label="Choose text color"]');picker.value='#abcdef';picker.dispatchEvent(new b.win.Event('change'));assert.equal(b.tree().innerBlocks[1].attributes.style.color.text,'#abcdef');assert.equal(b.field('text-color').value,'#abcdef');
 });
 test('shell duplication gives native sections independent style identities',t=>{
  const block=(name,attributes={},innerBlocks=[])=>({name,attributes,innerBlocks,clientId:Math.random().toString(36),isValid:true});
  const root=block('core/group',{anchor:'original',className:'pb-freeform pb-layout-old'},[block('gt-page-block/page-block',{name:'Page Blocks canvas styles',css:'.pb-layout-old .pb-node-old{color:red}'}),block('core/heading',{content:'Retained',className:'pb-node-old'})]);
- const b=builder(t,[{kind:'foreign',blockName:'core/group',serialized:JSON.stringify([root]),rendered:'<section>Retained</section>'}]);b.window.wp={blocks:{parse:JSON.parse,serialize:JSON.stringify,cloneBlock:(b,a,children)=>block(b.name,a,children)}};b.window.gtPbCanvasEditor=canvas;b.key('d',{ctrlKey:true});b.control('apply').click();
+ const b=builder(t,[{kind:'foreign',blockName:'core/group',serialized:JSON.stringify([root]),rendered:'<section>Retained</section>'}]);b.window.wp={blocks:{parse:JSON.parse,serialize:JSON.stringify,cloneBlock:(b,a,children)=>block(b.name,a,children)}};b.window.gtPbCanvasEditor=canvas;b.key('D',{altKey:true,shiftKey:true,code:'KeyD'});b.control('apply').click();
  const sections=b.requests[0].sections;assert.equal(sections.length,2);const duplicate=JSON.parse(sections[1].serialized)[0];assert.equal(duplicate.innerBlocks[1].attributes.content,'Retained');assert.notEqual(duplicate.attributes.className,root.attributes.className);assert.equal(duplicate.attributes.anchor,undefined);assert.doesNotMatch(duplicate.innerBlocks[0].attributes.css,/pb-layout-old|pb-node-old/);
 });
 test('Add code section opens code editing while retaining the existing visual section',t=>{

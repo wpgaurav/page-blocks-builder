@@ -82,6 +82,10 @@
 		return { name: item.name, content: item.content.split(token).join(name), css: item.css.split(token).join(name) };
 	}
 
+	function attribute(value) {
+		return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+	}
+
 	function mount(container, options) {
 		var doc = container.ownerDocument;
 		var active = catalog[0];
@@ -89,7 +93,9 @@
 		container.classList.add('gt-pbb-starter-picker');
 		container.innerHTML = '<div class="gt-pbb-starter-list"></div><div class="gt-pbb-starter-detail">' +
 			'<h3></h3><p class="gt-pbb-starter-description"></p>' +
-			'<iframe sandbox="" tabindex="-1" referrerpolicy="no-referrer"></iframe>' +
+			// Same origin for the site's stylesheets and fonts only: without
+			// allow-scripts nothing in the preview can run.
+			'<iframe sandbox="allow-same-origin" tabindex="-1" referrerpolicy="no-referrer"></iframe>' +
 			'<form novalidate><label><span></span><input type="text" name="section-class" required maxlength="64" autocomplete="off" spellcheck="false"></label>' +
 			'<button type="submit" class="gt-pbb-starter-submit"></button><p class="gt-pbb-starter-error" role="alert"></p></form></div>';
 		var list = container.querySelector('.gt-pbb-starter-list');
@@ -98,6 +104,14 @@
 		var error = form.querySelector('[role="alert"]');
 		var frame = container.querySelector('iframe');
 		frame.title = __('Starter section preview');
+		// The canvas's own stylesheets, when the builder passes them, so a
+		// starter previews in the theme's type and colors.
+		var themeStyles = (Array.isArray(options.styleUrls) ? options.styleUrls : []).filter(function (url) { return typeof url === 'string' && url; }).map(function (url) {
+			return '<link rel="stylesheet" href="' + attribute(url) + '">';
+		}).join('') + (Array.isArray(options.inlineStyles) ? options.inlineStyles : []).map(function (css) {
+			return '<style>' + String(css).replace(/<\/style/gi, '<\\/style') + '</style>';
+		}).join('');
+		var bodyClasses = (Array.isArray(options.bodyClasses) ? options.bodyClasses : []).join(' ');
 		error.id = 'pbb-starter-error-' + ++pickerCount;
 		input.setAttribute('aria-describedby', error.id);
 		form.querySelector('label span').textContent = __('Section class');
@@ -113,8 +127,9 @@
 			input.removeAttribute('aria-invalid');
 			var preview = build(item.id, 'pbb-starter-preview');
 			frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
-				'<style>body{margin:0;color:#1d2327;background:#fff;font:16px/1.5 system-ui,sans-serif}' + preview.css +
-				'</style></head><body>' + preview.content + '</body></html>';
+				'<meta http-equiv="Content-Security-Policy" content="script-src \'none\'">' + themeStyles +
+				'<style>body{margin:0;' + (themeStyles ? '' : 'color:#1d2327;background:#fff;font:16px/1.5 system-ui,sans-serif') + '}' + preview.css +
+				'</style></head><body class="' + attribute(bodyClasses) + '">' + preview.content + '</body></html>';
 		}
 
 		catalog.forEach(function (item) {

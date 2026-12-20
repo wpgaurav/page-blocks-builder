@@ -744,16 +744,27 @@ html.dark body.md-page-blocks-builder-shell {
 	display: none;
 }
 
+/* Full-height code: the top bar and status bar keep their own height (fixed
+   48px rows pushed the toolbar down a few pixels), and with no canvas above
+   there is nothing to resize against, so the splitter and its handle go. */
 .md-pb-shell.is-preview-hidden {
-	grid-template-rows: 48px 0 2px 1fr 24px;
+	grid-template-rows: auto 0 0 minmax(0, 1fr) auto;
 }
 
 .md-pb-shell.is-preview-hidden .md-pb-main {
 	overflow: hidden;
 }
 
+.md-pb-shell.is-preview-hidden .md-pb-splitter {
+	display: none;
+}
+
+.md-pb-shell.is-preview-hidden .md-pb-bottom {
+	border-top: 1px solid var(--pb-border);
+}
+
 .md-pb-shell.is-preview-hidden.is-code-hidden {
-	grid-template-rows: 48px minmax(220px, 1fr) 0 0 24px;
+	grid-template-rows: auto minmax(220px, 1fr) 0 0 auto;
 }
 
 .md-pb-bottom {
@@ -1914,4 +1925,223 @@ textarea:focus-visible,
 	.md-pb-topbar-left .md-pb-toggle-btn { font-size: 11px; padding: 0 6px; gap: 4px; min-height: 36px; }
 	.md-pb-topbar-right [data-role="cancel"] { min-width: 30px; padding: 0 6px; }
 	.md-pb-topbar-right [data-role="cancel"] span:not(.gt-pb-ui-icon) { display: none; }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+   One close control for every dialog: library, page settings, shortcuts and
+   performance used ×, a text "Close" button and a mix of both.
+   ───────────────────────────────────────────────────────────────────────── */
+.md-pb-modal-close,
+.md-page-blocks-builder-shell .gt-pb-performance .md-pb-modal-close {
+	flex: none;
+	width: 30px;
+	height: 30px;
+	min-width: 30px;
+	min-height: 30px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--pb-muted);
+}
+
+.md-pb-modal-close:hover,
+.md-page-blocks-builder-shell .gt-pb-performance .md-pb-modal-close:hover {
+	background: var(--pb-surface3, #f0f0f1);
+	color: var(--pb-text);
+}
+
+.md-pb-modal-close .gt-pb-ui-icon {
+	width: 16px;
+	height: 16px;
+}
+
+.md-pb-modal .md-pb-modal-header,
+.md-page-blocks-builder-shell .gt-pb-performance .md-pb-modal-header {
+	min-height: 52px;
+	box-sizing: border-box;
+	padding: var(--gt-pb-space-3) var(--gt-pb-space-3) var(--gt-pb-space-3) var(--gt-pb-space-5);
+}
+
+.md-pb-modal .md-pb-modal-title,
+#md-pb-library-overlay .md-pb-modal-header h2,
+.md-page-blocks-builder-shell .gt-pb-performance .md-pb-modal-title {
+	font: 600 15px/1.4 var(--pb-font-ui) !important;
+	color: var(--pb-text);
+}
+
+/* The performance dialog is a <dialog>; give it the same frame. */
+.md-page-blocks-builder-shell .gt-pb-performance {
+	padding: 0;
+	border: 1px solid var(--pb-border);
+	border-radius: var(--pb-radius);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+	font: 13px/1.5 var(--pb-font-ui);
+	color: var(--pb-text);
+}
+
+.md-page-blocks-builder-shell .gt-pb-performance::backdrop {
+	background: rgba(0, 0, 0, 0.55);
+}
+
+.md-page-blocks-builder-shell .gt-pb-performance .md-pb-modal-header {
+	margin: 0;
+	border-bottom: 1px solid var(--pb-border);
+}
+
+.md-page-blocks-builder-shell .gt-pb-performance > div:not(.md-pb-modal-header) {
+	padding: var(--gt-pb-space-4) var(--gt-pb-space-5) var(--gt-pb-space-5);
+}
+
+.gt-pb-performance__summary {
+	margin: var(--gt-pb-space-3) 0 0;
+	font-weight: 600;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+   Layout grid over the canvas
+   ───────────────────────────────────────────────────────────────────────── */
+.md-pb-grid-overlay {
+	--pb-grid-columns: 12;
+	--pb-grid-gutter: 24px;
+	--pb-grid-color: rgba(56, 88, 233, 0.07);
+	--pb-grid-column: calc((100% - (var(--pb-grid-columns) - 1) * var(--pb-grid-gutter)) / var(--pb-grid-columns));
+	position: absolute;
+	z-index: 20;
+	pointer-events: none;
+	box-sizing: border-box;
+	border-inline: 1px dashed rgba(56, 88, 233, 0.45);
+	background-image: repeating-linear-gradient(to right,
+		var(--pb-grid-color) 0,
+		var(--pb-grid-color) var(--pb-grid-column),
+		transparent var(--pb-grid-column),
+		transparent calc(var(--pb-grid-column) + var(--pb-grid-gutter)));
+}
+
+.md-pb-grid-overlay[hidden] {
+	display: none;
+}
+
+.md-pb-grid-overlay::after {
+	content: attr(data-label);
+	position: absolute;
+	inset-block-start: 6px;
+	inset-inline-end: 6px;
+	padding: 2px 6px;
+	border-radius: 4px;
+	background: rgba(56, 88, 233, 0.9);
+	color: #fff;
+	font: 11px/1.4 var(--pb-font-ui);
+	white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+	.md-pb-grid-overlay {
+		--pb-grid-gutter: 16px;
+	}
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+   Recovered-draft notice and Undo notice
+   ───────────────────────────────────────────────────────────────────────── */
+.md-pb-draft-notice {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--gt-pb-space-2) var(--gt-pb-space-3);
+	padding: var(--gt-pb-space-2) var(--gt-pb-space-3);
+	border-bottom: 1px solid var(--pb-border);
+	background: var(--pb-warn-bg, #fcf9e8);
+	color: var(--pb-text);
+	font: 12px/1.5 var(--pb-font-ui);
+}
+
+.md-pb-draft-notice p {
+	flex: 1 1 280px;
+	margin: 0;
+}
+
+.md-pb-draft-notice-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--gt-pb-space-1);
+}
+
+.md-pb-draft-notice-actions [hidden] {
+	display: none;
+}
+
+.md-pb-snackbar {
+	position: fixed;
+	z-index: 100050;
+	inset-block-end: 44px;
+	inset-inline-start: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	align-items: center;
+	gap: var(--gt-pb-space-2);
+	max-width: calc(100vw - 24px);
+	padding: 6px 6px 6px 14px;
+	border-radius: 6px;
+	background: #1e1e1e;
+	color: #fff;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+	font: 13px/1.4 var(--pb-font-ui);
+}
+
+.md-pb-snackbar[hidden] {
+	display: none;
+}
+
+.md-pb-snackbar .md-pb-button {
+	background: transparent;
+	border-color: rgba(255, 255, 255, 0.4);
+	color: #fff;
+}
+
+.md-pb-snackbar .md-pb-icon-btn {
+	border: 0;
+	background: transparent;
+	color: #fff;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+   AI Assistant without an API key, and failed requests
+   ───────────────────────────────────────────────────────────────────────── */
+.md-pb-ai-key-notice {
+	display: grid;
+	gap: var(--gt-pb-space-2);
+	justify-items: start;
+	margin: var(--gt-pb-space-3);
+	padding: var(--gt-pb-space-3);
+	border: 1px solid var(--pb-border);
+	border-radius: var(--pb-radius);
+	background: var(--pb-warn-bg, #fcf9e8);
+	font: 12px/1.5 var(--pb-font-ui);
+	color: var(--pb-text);
+}
+
+.md-pb-ai-key-notice p {
+	margin: 0;
+}
+
+.md-pb-ai-key-notice a.md-pb-button {
+	text-decoration: none;
+}
+
+.md-pb-ai-msg.is-error {
+	border-color: var(--pb-danger, #b32d2e);
+	color: var(--pb-danger, #b32d2e);
+}
+
+.md-pb-ai-input:disabled,
+.md-pb-ai-send-btn:disabled {
+	cursor: not-allowed;
+	opacity: 0.55;
+}
+
+.md-pb-ai-header-actions .md-pb-icon-btn .gt-pb-ui-icon {
+	width: 14px;
+	height: 14px;
 }

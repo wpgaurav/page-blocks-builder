@@ -15,10 +15,18 @@
 			if (existing) return;
 			var dialog = element(doc, 'dialog', undefined, 'gt-pb-performance');
 			dialog.setAttribute('aria-label', __('Page Blocks performance'));
-			var heading = element(doc, 'div', undefined, 'gt-pb-performance__header');
-			heading.appendChild(element(doc, 'h2', __('Performance')));
-			var close = element(doc, 'button', __('Close'));
+			var heading = element(doc, 'div', undefined, 'gt-pb-performance__header md-pb-modal-header');
+			var title = element(doc, 'h2', __('Performance'), 'md-pb-modal-title');
+			title.id = 'gt-pb-performance-title';
+			heading.appendChild(title);
+			dialog.removeAttribute('aria-label');
+			dialog.setAttribute('aria-labelledby', title.id);
+			// The same close control as the builder's other dialogs.
+			var close = element(doc, 'button', undefined, 'gt-pb-performance__close md-pb-icon-btn md-pb-modal-close');
 			close.type = 'button';
+			close.title = __('Close');
+			close.setAttribute('aria-label', __('Close performance'));
+			close.innerHTML = '<span class="gt-pb-ui-icon" data-icon="x" aria-hidden="true"></span>';
 			heading.appendChild(close);
 			dialog.appendChild(heading);
 			var body = element(doc, 'div');
@@ -80,6 +88,15 @@
 						}
 					});
 					table.appendChild(rows); scroll.appendChild(table); body.appendChild(scroll);
+					// Media and script findings are listed under their section.
+					// Say so either way, so the footnote about media checks
+					// refers to a result on screen.
+					var findings = data.rows.reduce(function(total, row) { return total + row.notes.length; }, 0);
+					var summary = element(doc, 'p', findings
+						? findings + ' ' + (findings === 1 ? __('finding is listed under its section above.') : __('findings are listed under their sections above.'))
+						: __('Media and script checks found nothing to change in the authored HTML.'), 'gt-pb-performance__summary');
+					summary.setAttribute('role', 'status');
+					body.appendChild(summary);
 					data.notes.forEach(function(note) { body.appendChild(element(doc, 'p', note, 'gt-pb-performance__note')); });
 				}).catch(function(error) {
 					if (!dialog.isConnected || error.name === 'AbortError') return;

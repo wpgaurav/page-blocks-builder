@@ -519,7 +519,9 @@
 
 		// Wide and full alignment; the frontend adds the class to the
 		// section's outermost element.
-		supports: { align: [ 'wide', 'full' ], html: false },
+		// Without the HTML tag processor (WordPress before 6.2) the server
+		// can't apply the align class, so the control isn't offered.
+		supports: ( window.mdPageBlockEditor && window.mdPageBlockEditor.alignSupport === false ) ? { html: false } : { align: [ 'wide', 'full' ], html: false },
 
 		attributes: {
 			align:      { type: 'string', default: '' },
@@ -1476,7 +1478,7 @@
 				el( ToolbarGroup, {},
 					canVisual && el( ToolbarButton, {
 						icon: 'edit',
-						label: __( 'Visual edit' ),
+						label: __( 'Visual edit', 'page-blocks-builder' ),
 						isPressed: viewMode === 'visual',
 						onClick: function() { setMode( 'visual' ); }
 					} ),

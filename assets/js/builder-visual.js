@@ -45,13 +45,17 @@
 	 * @param {Function} o.getEditor   ( 'html' | 'css' ) => CodeMirror or null.
 	 * @param {Function} o.showCode    ( tab ) => void.
 	 * @param {Function} o.isEnabled   () => boolean.
+	 * @param {Element}  [o.legacyInspector] The older canvas inspector, hidden while these panels show.
 	 */
 	function mount( o ) {
-		var selection = null; // { uid, path }
+		var selection = null; // { uid, path, fingerprint }
 		var noticeText = '';
 		var root = null;
 		var frameWindow = null;
 		var marks = [];
+		// Edits within this window share one undo step (typing in a field).
+		var BURST_MS = 1000;
+		var lastCommit = { uid: null, at: 0 };
 
 		function section( uid ) {
 			var list = o.getSections() || [];
@@ -80,6 +84,20 @@
 				node = node.children[ path[ i ] ];
 			}
 			return node || null;
+		}
+
+		// Every element on the path must have the same tag in the preview and
+		// in the source, or the click maps to the wrong element.
+		function sameChain( tree, hit ) {
+			var dom = hit.node;
+			var chain = [];
+			for ( var n = T.findByPath( tree, hit.path ); n && n.type === 'element'; n = n.parent ) chain.unshift( n.tag );
+			var domChain = [];
+			for ( var d = dom; d && d.nodeType === 1; d = d.parentElement ) {
+				domChain.unshift( d.localName );
+				if ( d.hasAttribute && d.hasAttribute( 'data-pb-root-index' ) ) break;
+			}
+			return chain.join( '>' ) === domChain.join( '>' );
 		}
 
 		function pathFor( element ) {
@@ -114,9 +132,14 @@
 			if ( node.textContent !== css ) node.textContent = css;
 		}
 
+		// One selection indicator: code-section selections are outlined here,
+		// and the canvas bridge hides its own box for them (except while it
+		// edits text), so a stale bridge box can't linger on another element.
 		function mark() {
 			var doc = frameDoc();
 			if ( ! doc ) return;
+			var win = doc.defaultView;
+			if ( win ) win.__pbCodeSelectionExternal = true;
 			Array.prototype.forEach.call( doc.querySelectorAll( '[data-pbv-selected]' ), function ( n ) { n.removeAttribute( 'data-pbv-selected' ); } );
 			var dom = selection && domForPath( selection.uid, selection.path );
 			if ( dom ) dom.setAttribute( 'data-pbv-selected', '' );
@@ -141,8 +164,13 @@
 			}
 		}
 
+		function fingerprintAt( uid, path ) {
+			var s = section( uid );
+			return s && path ? VC.describe( s.content, path ).fingerprint : null;
+		}
+
 		function select( uid, path ) {
-			selection = uid && path ? { uid: uid, path: path.slice() } : null;
+			selection = uid && path ? { uid: uid, path: path.slice(), fingerprint: fingerprintAt( uid, path ) } : null;
 			noticeText = '';
 			render();
 			mark();
@@ -152,13 +180,25 @@
 			var Panels = window.gtPbVisualPanels;
 			var s = selection && section( selection.uid );
 			var content = null;
+			// Undo, redo or a code edit can leave the path pointing at another
+			// element; the selection is dropped instead of editing it.
+			if ( selection && ( ! s || ( selection.fingerprint && fingerprintAt( selection.uid, selection.path ) !== selection.fingerprint ) ) ) {
+				selection = null;
+				s = null;
+			}
 			if ( s && editable( s ) && Panels && ( ! o.isEnabled || o.isEnabled() ) ) {
 				content = el( BuilderPanels, { section: s, path: selection.path, key: s.uid } );
+			} else if ( noticeText ) {
+				content = el( 'div', { className: 'pbv-builder' }, el( 'div', { className: 'pbv-notice pbv-notice--static', role: 'status' }, noticeText ) );
 			}
 			o.container.hidden = ! content;
 			// The older canvas inspector covers native sections; for code
 			// sections these panels replace it.
 			if ( o.container.parentNode ) o.container.parentNode.classList.toggle( 'has-pbv-element', !! content );
+			if ( o.legacyInspector ) {
+				if ( content ) o.legacyInspector.setAttribute( 'data-pbv-hidden', '' );
+				else o.legacyInspector.removeAttribute( 'data-pbv-hidden' );
+			}
 			if ( root && root.render ) {
 				root.render( content || el( Fragment ) );
 			} else if ( wp.element.render ) {
@@ -185,11 +225,21 @@
 				sheet: sheet,
 				domFor: function ( n ) { return domForPath( s.uid, n.path ); },
 				select: function ( n ) { if ( n ) select( s.uid, n.path ); },
-				notice: function ( text ) { noticeText = text; },
+				notice: function ( text ) {
+					if ( text === noticeText ) return;
+					noticeText = text;
+					// A failed edit doesn't re-render by itself.
+					window.setTimeout( render, 0 );
+				},
 				commit: function ( update, nextPath ) {
-					o.onChange( s.uid, update, true );
+					var now = Date.now();
+					var checkpoint = lastCommit.uid !== s.uid || now - lastCommit.at > BURST_MS;
+					lastCommit = { uid: s.uid, at: now };
+					o.onChange( s.uid, update, checkpoint );
 					if ( nextPath !== undefined ) {
-						selection = nextPath ? { uid: s.uid, path: nextPath.slice() } : null;
+						selection = nextPath ? { uid: s.uid, path: nextPath.slice(), fingerprint: VC.describe( typeof update.content === 'string' ? update.content : html, nextPath ).fingerprint } : null;
+					} else if ( selection && typeof update.content === 'string' ) {
+						selection.fingerprint = VC.describe( update.content, selection.path ).fingerprint;
 					}
 					render();
 				},
@@ -207,13 +257,20 @@
 				}
 			} );
 
+			var ctx = node ? editor.context( node ) : null;
+			// Hooks run before any early return.
+			wp.element.useEffect( function () {
+				if ( ctx ) {
+					highlightCode( s, node, ctx.rules );
+					mark();
+				}
+			}, [ s.content, s.css, node && node.id ] );
+
 			if ( ! node ) {
 				return el( 'p', { className: 'pbv-empty' }, __( 'This element changed. Select it again on the page.', TD ) );
 			}
 
-			var ctx = editor.context( node );
 			ctx.notify = function ( text ) { noticeText = text; render(); };
-			wp.element.useEffect( function () { highlightCode( s, node, ctx.rules ); mark(); } );
 
 			var chain = [];
 			for ( var a = node; a && a.type === 'element'; a = a.parent ) chain.unshift( a );
@@ -263,6 +320,7 @@
 						node: node,
 						labelFor: VC.labelFor,
 						onSelect: function ( n ) { select( s.uid, n.path ); },
+						onMove: function ( n, direction ) { editor.context( n ).move( direction ); },
 						onRelocate: function ( moving, target, position ) {
 							var r = T.relocate( tree, moving, target, position );
 							if ( r ) r.operation = 'relocate';
@@ -285,7 +343,7 @@
 						} ) )
 						: el( 'p', { className: 'pbv-empty' }, __( 'No rules in this section\'s CSS match this element. Theme styles may still apply.', TD ) ),
 					api.getControls( ctx ).map( function ( def ) {
-						return el( 'div', { key: def.name, className: 'pbv-control' }, def.label && el( 'h3', { className: 'pbv-sub' }, def.label ), def.render( ctx ) );
+						return el( 'div', { key: def.name, className: 'pbv-control' }, def.label && el( 'h3', { className: 'pbv-sub' }, def.label ), el( VC.ControlHost, { def: def, ctx: ctx } ) );
 					} )
 				),
 				el( PanelBody, { title: __( 'Styles', TD ), initialOpen: true, className: 'pbv-panel pbv-panel--styles' },
@@ -324,15 +382,33 @@
 				var hit = target( event );
 				if ( ! hit ) return;
 				var s = section( hit.uid );
-				var node = T.findByPath( T.parse( s.content ), hit.path );
-				if ( ! node || node.tag !== hit.node.localName ) {
-					// The preview DOM differs from the source here (for
-					// example a browser-added <tbody>). Select the section.
+				var tree = T.parse( s.content );
+				var node = T.findByPath( tree, hit.path );
+				if ( ! node || ! sameChain( tree, hit ) ) {
+					// The preview DOM differs from the source here (section
+					// scripts, shortcodes or a browser-added <tbody>).
+					noticeText = __( 'This element was added by a script or shortcode, or the browser restructured it, so it can\'t be edited here. Use the code view.', TD );
+					selection = null;
+					o.selectSection( hit.uid );
+					render();
 					return;
 				}
 				o.selectSection( hit.uid );
+				var already = selection && selection.uid === hit.uid && selection.path.join( '.' ) === hit.path.join( '.' );
 				select( hit.uid, hit.path );
-				api.doAction( 'pbb.element.selected', Object.assign( { host: 'builder' }, { clientId: hit.uid, element: VC.nodeInfo( node ) } ) );
+				if ( ! already ) {
+					api.doAction( 'pbb.element.selected', Object.assign( VC.create( {
+						key: s.uid,
+						attributes: s,
+						html: s.content,
+						css: s.css,
+						tree: tree,
+						domFor: function ( n ) { return domForPath( s.uid, n.path ); },
+						select: function () {},
+						editCode: function () {},
+						commit: function () {}
+					} ).context( node ), { host: 'builder' } ) );
+				}
 			}, true );
 			doc.addEventListener( 'mouseover', function ( event ) {
 				var hit = target( event );

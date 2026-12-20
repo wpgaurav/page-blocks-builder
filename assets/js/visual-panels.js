@@ -64,6 +64,18 @@
 		var value = state[ 0 ];
 		var setValue = state[ 1 ];
 		useEffect( function () { setValue( props.value || '' ); }, [ props.value ] );
+		// A typed value is kept when the field unmounts before blur (another
+		// element was selected on the canvas).
+		var pending = useRef( { value: value, props: props } );
+		pending.current = { value: value, props: props };
+		useEffect( function () {
+			return function () {
+				var p = pending.current;
+				if ( ! p.props.live && p.value !== ( p.props.value || '' ) ) {
+					p.props.onCommit( p.value );
+				}
+			};
+		}, [] );
 		function commit() {
 			if ( value !== ( props.value || '' ) ) {
 				props.onCommit( value );
@@ -160,6 +172,11 @@
 		function onKeyDown( event ) {
 			event.stopPropagation();
 			var index = rows.findIndex( function ( r ) { return r.node === selected; } );
+			if ( ( event.key === 'ArrowDown' || event.key === 'ArrowUp' ) && event.altKey && selected && props.onMove ) {
+				event.preventDefault();
+				props.onMove( selected, event.key === 'ArrowUp' ? -1 : 1 );
+				return;
+			}
 			if ( event.key === 'ArrowDown' || event.key === 'ArrowUp' ) {
 				event.preventDefault();
 				var nextRow = rows[ Math.max( 0, Math.min( rows.length - 1, index + ( event.key === 'ArrowDown' ? 1 : -1 ) ) ) ];
@@ -176,7 +193,7 @@
 		function dropPosition( event, row ) {
 			var box = event.currentTarget.getBoundingClientRect();
 			var y = ( event.clientY - box.top ) / Math.max( 1, box.height );
-			var container = ! T.isVoid( row.node.tag ) && row.node.closeStart !== null && ! /^(script|style|textarea|title)$/.test( row.node.tag );
+			var container = ! T.isVoid( row.node.tag ) && row.node.closeStart !== null && ! /^(script|style|textarea|title|noscript|iframe|xmp|noembed|noframes|plaintext|template)$/.test( row.node.tag );
 			if ( container && y > 0.3 && y < 0.7 ) return 'inside';
 			return y < 0.5 ? 'before' : 'after';
 		}
@@ -192,7 +209,7 @@
 				onChange: setQuery,
 				onKeyDown: stop
 			} ),
-			el( 'div', { className: 'pbv-tree', role: 'tree', 'aria-label': __( 'Section layers', TD ), ref: listRef, onKeyDown: onKeyDown },
+			el( 'div', { className: 'pbv-tree', role: 'tree', 'aria-label': __( 'Section layers. Arrow keys select, Alt+Up and Alt+Down move the element.', TD ), ref: listRef, onKeyDown: onKeyDown },
 				rows.length === 0 && el( 'p', { className: 'pbv-empty' }, __( 'No elements match.', TD ) ),
 				rows.map( function ( row ) {
 					var n = row.node;
@@ -265,7 +282,7 @@
 		var addClassState = useState( '' );
 		var newAttrState = useState( { name: '', value: '' } );
 		var errorState = useState( '' );
-		var raw = /^(script|style|textarea|title)$/.test( info.tag );
+		var raw = /^(script|style|textarea|title|noscript|iframe|xmp|noembed|noframes|plaintext|template)$/.test( info.tag );
 		var tagOptions = api.applyFilters( 'pbb.inspector.tagOptions', TAGS.slice(), info );
 		if ( tagOptions.indexOf( info.tag ) === -1 ) tagOptions = [ info.tag ].concat( tagOptions );
 		var others = Object.keys( info.attributes ).filter( function ( name ) { return name !== 'class' && name !== 'id'; } );
@@ -589,6 +606,16 @@
 		var errorState = useState( '' );
 		var key = props.selector + '|' + props.context;
 		useEffect( function () { setDraft( null ); errorState[ 1 ]( '' ); }, [ key ] );
+		// Commit an unsaved draft to the rule it was written for when the
+		// editor unmounts (another element, state or breakpoint selected).
+		var pendingCss = useRef( null );
+		pendingCss.current = { draft: draft, commit: commit };
+		useEffect( function () {
+			return function () {
+				var p = pendingCss.current;
+				if ( p && p.draft !== null ) p.commit();
+			};
+		}, [] );
 
 		function commit() {
 			if ( draft === null || draft === text ) {
@@ -723,6 +750,9 @@
 
 		var S = window.gtPbShared;
 		var sharedState = S ? S.useShared() : null;
+		// The latest context, for callbacks that finish after an async request.
+		var latestCtx = useRef( ctx );
+		latestCtx.current = ctx;
 		var sharedForm = useState( null ); // { mode: 'new' | 'copy', title }
 		var classes = ( info.attributes[ 'class' ] || '' ).trim().split( /\s+/ ).filter( function ( c ) { return c && CLASS_RE.test( c ); } );
 		var targets = classes.map( function ( c ) { return '.' + c; } );
@@ -824,7 +854,7 @@
 				}
 				if ( ! ( stateDef.name in registered ) ) return false;
 				var ok = S.setRules( sharedSlug, breakpoint.name, stateDef.name, changes );
-				if ( ! ok ) props.notify( __( 'Shared classes accept the listed properties only, without url(), !important or braces.', TD ) );
+				if ( ! ok ) props.notify( __( 'WordPress won\'t save this value in a shared class. Use a hex color, a theme preset or a plain value; functions like rgb(), hsl() and url() only work in the section\'s own CSS.', TD ) );
 				return ok;
 			}
 			if ( ! selector ) return false;
@@ -847,7 +877,14 @@
 						} );
 					} );
 				}
-				ctx.setAttribute( 'class', classes.concat( name ).join( ' ' ) );
+				var now = latestCtx.current;
+				if ( ! now || now.element.path.join( '.' ) !== info.path.join( '.' ) || now.element.tag !== info.tag ) {
+					props.notify( sprintf( __( 'Created "%s". Select the element again and add it from the Element panel.', TD ), record.title ) );
+					sharedForm[ 1 ]( null );
+					return;
+				}
+				var current = ( now.element.attributes[ 'class' ] || '' ).trim().split( /\s+/ ).filter( Boolean );
+				now.setAttribute( 'class', current.concat( name ).join( ' ' ) );
 				targetState[ 1 ]( '.' + name );
 				sharedForm[ 1 ]( null );
 				props.notify( sprintf( __( 'Created the shared class "%s".', TD ), record.title ) );
@@ -862,14 +899,25 @@
 			targetState[ 1 ]( '.' + name );
 		}
 
+		// The theme's own palette: the block editor's settings in the editor,
+		// the builder's localized theme presets on the frontend builder.
+		function themePresets( key, fallback ) {
+			var builder = window.mdPbBuilder && window.mdPbBuilder[ key ];
+			if ( builder && typeof builder === 'object' ) {
+				var list = Array.isArray( builder ) ? builder : ( builder.theme || builder.custom || builder[ 'default' ] || [] );
+				if ( list.length ) return list;
+			}
+			return fallback || [];
+		}
+
 		function presetsFor( kind ) {
 			if ( kind === 'colors' ) {
-				return ( settings.colors || [] ).slice( 0, 16 ).map( function ( c ) {
+				return themePresets( 'themePalette', settings.colors ).slice( 0, 16 ).map( function ( c ) {
 					return { label: c.name, value: 'var(--wp--preset--color--' + c.slug + ')', swatch: c.color };
 				} );
 			}
 			if ( kind === 'fontSizes' ) {
-				return ( settings.fontSizes || [] ).slice( 0, 10 ).map( function ( f ) {
+				return themePresets( 'themeFontSizes', settings.fontSizes ).slice( 0, 10 ).map( function ( f ) {
 					return { label: f.name || f.slug, value: 'var(--wp--preset--font-size--' + f.slug + ')' };
 				} );
 			}
@@ -1077,7 +1125,15 @@
 				sharedRecord
 					? sprintf( __( 'Shared class "%s". Changes apply on every page that uses it.', TD ), sharedRecord.title )
 					: ( sharedState && sharedState.loaded ? __( 'This shared class no longer exists.', TD ) : __( 'Loading shared class…', TD ) ),
-				S && ! S.canManage() ? ' ' + __( 'Only administrators can change it.', TD ) : ''
+				S && ! S.canManage() ? ' ' + __( 'Only administrators can change it.', TD ) : '',
+				S && S.status && sharedSlug && ( function () {
+					var state = S.status( sharedSlug );
+					var st = { message: S.lastError ? S.lastError( sharedSlug ) : '' };
+					if ( state === 'saving' ) return el( 'span', { className: 'pbv-shared-status' }, __( 'Saving…', TD ) );
+					if ( state === 'dirty' ) return el( 'span', { className: 'pbv-shared-status' }, __( 'Unsaved', TD ) );
+					if ( state === 'error' ) return el( 'span', { className: 'pbv-shared-status is-error', role: 'alert' }, sprintf( __( 'Not saved: %s', TD ), ( st && st.message ) || __( 'the server refused the change', TD ) ) );
+					return el( 'span', { className: 'pbv-shared-status' }, __( 'Saved', TD ) );
+				} )()
 			),
 			! sharedSlug && selector && el( 'p', { className: 'pbv-style-target' },
 				__( 'Writing to', TD ) + ' ',
@@ -1097,7 +1153,7 @@
 			return el( Fragment, null,
 				header,
 				selector
-					? el( CssEditor, { values: values, selector: selector, context: context, onWrite: write } )
+					? el( CssEditor, { key: info.id + '|' + selector + '|' + context + '|' + ( sharedSlug || '' ), values: values, selector: selector, context: context, onWrite: write } )
 					: el( 'p', { className: 'pbv-empty' }, __( 'Enter a pseudo-class or pseudo-element to edit its rule.', TD ) )
 			);
 		}

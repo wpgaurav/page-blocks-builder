@@ -46,7 +46,14 @@ class gt_pb_section_css {
 			if ( 'file' !== ( $attrs['cssOutput'] ?? '' ) || ! empty( $attrs['blockId'] ) || ! empty( $attrs['blockSlug'] ) || empty( $attrs['css'] ) ) {
 				continue;
 			}
-			$sections[ $index ] = array( 'css' => (string) $attrs['css'], 'defer' => ! empty( $attrs['cssDefer'] ) );
+			// The CSS render_section() looks up, so the hashes match.
+			$type = WP_Block_Type_Registry::get_instance()->get_registered( (string) $block['blockName'] );
+			/** This filter is documented in page-blocks-builder.php (render_section). */
+			$css = (string) apply_filters( 'gt_pb_section_css', (string) $attrs['css'], $type ? $type->prepare_attributes_for_render( $attrs ) : $attrs );
+			if ( '' === $css ) {
+				continue;
+			}
+			$sections[ $index ] = array( 'css' => $css, 'defer' => ! empty( $attrs['cssDefer'] ) );
 		}
 		return $sections;
 	}

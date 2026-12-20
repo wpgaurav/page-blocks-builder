@@ -1,6 +1,8 @@
 /* Standalone builder. Shared sizing for the toolbar and outline controls. */
 .has-sections-navigator {
-	--pb-sidebar-width: 264px;
+	/* Wide enough for layer names such as "h1 .qa-hero__title"; the handle
+	   on the sidebar's edge can make it wider or narrower. */
+	--pb-sidebar-width: var(--pb-sidebar-user-width, clamp(300px, 24vw, 360px));
 	--pb-tool-size: 30px;
 	--pb-tool-radius: 6px;
 }
@@ -206,10 +208,15 @@ body.md-page-blocks-builder-shell .md-pb-shell.has-sections-navigator .md-pb-chr
 	padding: var(--gt-pb-space-1) var(--gt-pb-space-2);
 }
 
-.md-pb-shell .md-pb-index.has-outline .md-pb-index-list {
-	flex: 0 1 var(--pb-outline-height, 300px);
-	min-height: 64px;
-	max-height: none;
+/* The outline is as tall as its rows (at least two), up to about a third of
+   the sidebar or the height set with the separator. The inspector below
+   takes the rest and is the sidebar's one scrolling area. */
+.md-pb-shell .md-pb-index.has-outline .md-pb-index-list,
+.md-pb-shell.is-visual-mode .md-pb-index.has-outline .md-pb-index-list {
+	flex: 0 0 auto;
+	height: auto;
+	min-height: 68px;
+	max-height: var(--pb-outline-height, 35%);
 	overflow: auto;
 	overscroll-behavior: contain;
 	scroll-padding: var(--gt-pb-space-1);
@@ -303,11 +310,53 @@ body.md-page-blocks-builder-shell .md-pb-shell.has-sections-navigator .md-pb-chr
 }
 
 .md-pb-outline-inspector {
-	flex: 1 0 56px;
-	min-height: 0;
+	/* Positioned, so visually hidden labels inside it are clipped by its
+	   scroll box instead of stretching the sidebar, which then scrolled the
+	   section list out of view when a field took focus. */
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 120px;
 	overflow: auto;
 	overscroll-behavior: contain;
 	padding: var(--gt-pb-space-3);
+}
+
+/* Nothing inside the inspector scrolls on its own: one scrollbar, not a
+   box scrolling inside another. */
+.md-pb-outline-inspector .pb-canvas-inspector-mount,
+.md-pb-shell.is-visual-mode .md-pb-outline-inspector .pb-canvas-inspector-mount,
+.md-pb-outline-inspector .pbv-builder-host,
+.md-pb-outline-inspector .pbv-tree {
+	max-height: none;
+	overflow: visible;
+}
+
+/* Drag the sidebar's inner edge to resize it. */
+.md-pb-index.has-outline {
+	position: relative;
+}
+
+.md-pb-sidebar-resize {
+	position: absolute;
+	z-index: 5;
+	inset-block: 0;
+	inset-inline-start: -3px;
+	width: 6px;
+	cursor: col-resize;
+	touch-action: none;
+}
+
+.md-pb-sidebar-resize:hover,
+.md-pb-sidebar-resize:focus-visible,
+.md-pb-sidebar-resize.is-dragging {
+	background: var(--pb-accent);
+	opacity: 0.5;
+}
+
+@media (max-width: 980px) {
+	.md-pb-sidebar-resize {
+		display: none;
+	}
 }
 
 .md-pb-outline-inspector > .md-pb-inspector-title {
@@ -400,9 +449,11 @@ body.md-page-blocks-builder-shell .md-pb-shell.has-sections-navigator .md-pb-chr
 		display: none;
 	}
 
-	.md-pb-shell .md-pb-index.has-outline .md-pb-index-list {
+	.md-pb-shell .md-pb-index.has-outline .md-pb-index-list,
+	.md-pb-shell.is-visual-mode .md-pb-index.has-outline .md-pb-index-list {
 		flex: 1 1 auto;
 		min-height: 0;
+		max-height: none;
 	}
 
 	.md-pb-outline-inspector {

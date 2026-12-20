@@ -869,3 +869,23 @@
 .pbv-shared-form {
 	margin-bottom: 8px;
 }
+
+.pb-canvas-inspector-mount[data-pbv-hidden] {
+	display: none !important;
+}
+
+.pbv-shared-status {
+	color: #50575e;
+}
+
+.pbv-shared-status.is-error {
+	color: #cc1818;
+}
+
+.pbv-canvas:focus {
+	outline: none;
+}
+
+.pbv-canvas:focus-visible [data-pbv-selected] {
+	outline-width: 3px;
+}

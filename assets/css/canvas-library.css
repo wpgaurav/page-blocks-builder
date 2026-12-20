@@ -2,6 +2,9 @@
 #md-pb-library-overlay .pb-library-dialog {
 	width: min(100%, 1020px);
 	max-width: 1020px;
+	/* A fixed height: the Saved and Starter tabs differ in content height,
+	   and a content-sized dialog jumped when switching between them. */
+	height: min(760px, calc(100dvh - 48px));
 	max-height: calc(100dvh - 48px);
 	overflow: hidden;
 	font: 13px/1.5 var(--pb-font-ui, system-ui, sans-serif);
@@ -55,7 +58,6 @@
 	display: grid;
 	grid-template-columns: minmax(230px, 0.8fr) minmax(0, 1.65fr);
 	min-height: 0;
-	height: min(550px, 64dvh);
 	flex: 1 1 auto;
 }
 #md-pb-library-overlay .pb-library-browser {
@@ -102,7 +104,9 @@
 #md-pb-library-overlay .pb-library-insert button { min-height: var(--gt-pb-control-large); padding: var(--gt-pb-space-1) var(--gt-pb-space-3); }
 #md-pb-library-overlay .pb-library-rules { color: var(--pb-muted); }
 #md-pb-library-overlay .pb-library-rules p { padding: 8px 0 0; overflow-wrap: anywhere; font-size: 12px !important; }
-#md-pb-library-overlay .pb-library-empty { display: grid; place-content: center; min-height: 260px; text-align: center; color: var(--pb-muted); padding: 24px; }
+#md-pb-library-overlay .pb-library-empty { display: grid; place-content: center; justify-items: center; gap: 8px; min-height: 260px; text-align: center; color: var(--pb-muted); padding: 24px; }
+#md-pb-library-overlay .pb-library-empty strong { color: var(--pb-text); font-weight: 600; }
+#md-pb-library-overlay .pb-library-empty p { max-width: 42ch; }
 #md-pb-library-overlay .pb-library-error { margin: 12px 8px; color: var(--pb-danger, #b32d2e); }
 #md-pb-library-overlay .pb-library-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: var(--gt-pb-space-3) var(--gt-pb-space-5); border-top: 1px solid var(--pb-border); background: var(--pb-surface2); }
 #md-pb-library-overlay .pb-library-save { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -112,11 +116,11 @@
 
 @media (max-width: 680px) {
 	#md-pb-library-overlay { padding: 10px; }
-	#md-pb-library-overlay .pb-library-dialog { max-height: calc(100dvh - 20px); }
+	#md-pb-library-overlay .pb-library-dialog { height: calc(100dvh - 20px); max-height: calc(100dvh - 20px); }
 	#md-pb-library-overlay .gt-pbb-library-tabs { padding-inline: 12px; }
 	#md-pb-library-overlay .pb-library-toolbar { padding: 12px; gap: 8px; }
 	#md-pb-library-overlay .pb-library-toolbar select { width: 132px; }
-	#md-pb-library-overlay .pb-library-workspace { display: flex; flex-direction: column; height: 67dvh; overflow: auto; }
+	#md-pb-library-overlay .pb-library-workspace { display: flex; flex-direction: column; overflow: auto; }
 	#md-pb-library-overlay .pb-library-browser { flex: 0 0 auto; border-right: 0; border-bottom: 1px solid var(--pb-border); }
 	#md-pb-library-overlay .pb-library-list { display: flex; flex: 0 0 auto; gap: 6px; max-height: 110px; padding-bottom: 8px; }
 	#md-pb-library-overlay .pb-library-item { flex: 0 0 180px; }

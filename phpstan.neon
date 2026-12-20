@@ -7,6 +7,7 @@ parameters:
         maximumNumberOfProcesses: 1
     paths:
         - includes/class-css-loader.php
+        - includes/class-code-guard.php
         - includes/class-gt-pb-text.php
         - includes/class-upgrader.php
         - includes/class-cli.php

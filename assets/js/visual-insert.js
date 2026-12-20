@@ -36,30 +36,34 @@
 
 	// Each preset returns { html, css } where css maps a selector to
 	// declarations. {c} in html and css keys becomes a unique class.
+	function t( text ) {
+		return T.escapeText( text );
+	}
+
 	var PRESETS = [
 		{ name: 'section', label: __( 'Section', TD ), icon: 'section', base: 'pb-section',
-			html: '<section class="{c}">\n  <h2>Section title</h2>\n  <p>Write something here.</p>\n</section>',
+			html: '<section class="{c}">\n  <h2>' + t( __( 'Section title', TD ) ) + '</h2>\n  <p>' + t( __( 'Write something here.', TD ) ) + '</p>\n</section>',
 			css: { '.{c}': { padding: '64px 24px' } } },
 		{ name: 'container', label: __( 'Container', TD ), icon: 'square', base: 'pb-container',
 			html: '<div class="{c}"></div>',
 			css: { '.{c}': { 'max-width': '1100px', margin: '0 auto', padding: '0 24px' } } },
 		{ name: 'grid', label: __( 'Grid', TD ), icon: 'layout-grid', base: 'pb-grid',
-			html: '<div class="{c}">\n  <div>One</div>\n  <div>Two</div>\n  <div>Three</div>\n</div>',
+			html: '<div class="{c}">\n  <div>' + t( __( 'One', TD ) ) + '</div>\n  <div>' + t( __( 'Two', TD ) ) + '</div>\n  <div>' + t( __( 'Three', TD ) ) + '</div>\n</div>',
 			css: { '.{c}': { display: 'grid', 'grid-template-columns': 'repeat(auto-fit, minmax(240px, 1fr))', gap: '24px' } } },
 		{ name: 'row', label: __( 'Row', TD ), icon: 'arrows-horizontal', base: 'pb-row',
-			html: '<div class="{c}">\n  <div>One</div>\n  <div>Two</div>\n</div>',
+			html: '<div class="{c}">\n  <div>' + t( __( 'One', TD ) ) + '</div>\n  <div>' + t( __( 'Two', TD ) ) + '</div>\n</div>',
 			css: { '.{c}': { display: 'flex', 'flex-wrap': 'wrap', 'align-items': 'center', gap: '16px' } } },
-		{ name: 'heading', label: __( 'Heading', TD ), icon: 'heading', html: '<h2>Heading</h2>' },
-		{ name: 'paragraph', label: __( 'Paragraph', TD ), icon: 'pilcrow', html: '<p>Write something here.</p>' },
-		{ name: 'link', label: __( 'Link', TD ), icon: 'link', html: '<a href="#">Link text</a>' },
+		{ name: 'heading', label: __( 'Heading', TD ), icon: 'heading', html: '<h2>' + t( __( 'Heading', TD ) ) + '</h2>' },
+		{ name: 'paragraph', label: __( 'Paragraph', TD ), icon: 'pilcrow', html: '<p>' + t( __( 'Write something here.', TD ) ) + '</p>' },
+		{ name: 'link', label: __( 'Link', TD ), icon: 'link', html: '<a href="#">' + t( __( 'Link text', TD ) ) + '</a>' },
 		{ name: 'button', label: __( 'Button', TD ), icon: 'click', base: 'pb-button',
-			html: '<a class="{c}" href="#">Get started</a>',
+			html: '<a class="{c}" href="#">' + t( __( 'Get started', TD ) ) + '</a>',
 			css: { '.{c}': { display: 'inline-block', padding: '12px 20px', 'border-radius': '4px', background: '#111', color: '#fff', 'text-decoration': 'none' } } },
 		{ name: 'image', label: __( 'Image', TD ), icon: 'photo', media: true },
-		{ name: 'list', label: __( 'List', TD ), icon: 'list', html: '<ul>\n  <li>First item</li>\n  <li>Second item</li>\n  <li>Third item</li>\n</ul>' },
-		{ name: 'quote', label: __( 'Quote', TD ), icon: 'article', html: '<blockquote>\n  <p>A quote worth reading.</p>\n</blockquote>' },
+		{ name: 'list', label: __( 'List', TD ), icon: 'list', html: '<ul>\n  <li>' + t( __( 'First item', TD ) ) + '</li>\n  <li>' + t( __( 'Second item', TD ) ) + '</li>\n  <li>' + t( __( 'Third item', TD ) ) + '</li>\n</ul>' },
+		{ name: 'quote', label: __( 'Quote', TD ), icon: 'article', html: '<blockquote>\n  <p>' + t( __( 'A quote worth reading.', TD ) ) + '</p>\n</blockquote>' },
 		{ name: 'divider', label: __( 'Divider', TD ), icon: 'separator-horizontal', html: '<hr>' },
-		{ name: 'field', label: __( 'Form field', TD ), icon: 'forms', html: '<label>Email <input type="email" name="email" autocomplete="email"></label>' }
+		{ name: 'field', label: __( 'Form field', TD ), icon: 'forms', html: '<label>' + t( __( 'Email', TD ) ) + ' <input type="email" name="email" autocomplete="email"></label>' }
 	];
 
 	function build( preset, html, css ) {
@@ -79,7 +83,7 @@
 		var whereState = useState( 'after' );
 		var pasteState = useState( '' );
 		var where = props.node ? whereState[ 0 ] : 'end';
-		var canInside = props.node && ! T.isVoid( props.node.tag ) && props.node.closeStart !== null && ! /^(script|style|textarea|title)$/.test( props.node.tag );
+		var canInside = props.node && ! T.isVoid( props.node.tag ) && props.node.closeStart !== null && ! /^(script|style|textarea|title|noscript|iframe|xmp|noembed|noframes|plaintext|template)$/.test( props.node.tag );
 		if ( where === 'inside' && ! canInside ) where = 'after';
 
 		/**
@@ -94,7 +98,7 @@
 
 		function insert( preset, close ) {
 			if ( preset.media ) {
-				var picker = window.gtPbVisual && window.gtPbVisual.pickImage;
+				var picker = ( window.gtPbVisualContext && window.gtPbVisualContext.pickImage ) || ( window.gtPbVisual && window.gtPbVisual.pickImage );
 				var opened = picker && picker( function ( image ) {
 					var markup = '<img src="' + T.escapeAttr( image.url ) + '" alt="' + T.escapeAttr( image.alt ) + '"' +
 						( image.width && image.height ? ' width="' + image.width + '" height="' + image.height + '"' : '' ) +

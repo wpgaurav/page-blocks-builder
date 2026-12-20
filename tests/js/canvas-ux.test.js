@@ -292,8 +292,8 @@ test('button alignment uses native typography and responsive styles target the v
 
 test('custom colors replace native presets and clearing restores theme inheritance', t => {
 	const b=mount(t),root=b.tree();root.innerBlocks[1].attributes.textColor='brand';root.innerBlocks[1].attributes.backgroundColor='canvas';root.innerBlocks[1].attributes.fontSize='large';b.sections[0].serialized=JSON.stringify([root]);b.editor.sync([{uid:'pb-group',source:b.sections[0].serialized}]);b.select('0.1');
-	assert.equal(b.field('text-color').value,'var(--wp--preset--color-brand)');
-	assert.equal(b.field('background').value,'var(--wp--preset--color-canvas)');
+	assert.equal(b.field('text-color').value,'var(--wp--preset--color--brand)');
+	assert.equal(b.field('background').value,'var(--wp--preset--color--canvas)');
 	b.change('text-color','#112233');
 	assert.equal(b.tree().innerBlocks[1].attributes.textColor,undefined);assert.equal(b.tree().innerBlocks[1].attributes.style.color.text,'#112233');
 	b.change('text-color','');b.change('background','');b.change('font-size','');
@@ -312,10 +312,10 @@ test('responsive styles override explicit base styles while keeping desktop valu
 
 test('font preset controls reflect responsive choices and clear when a custom size is entered', t => {
 	const b=mount(t,1200,undefined,{themeFontSizes:[{slug:'large',name:'Large',size:'48px'}]});b.select('0.1');
-	b.change('theme-font-size','large');assert.equal(b.field('font-size').value,'var(--wp--preset--font-size-large)');
+	b.change('theme-font-size','large');assert.equal(b.field('font-size').value,'var(--wp--preset--font-size--large)');
 	b.change('apply-to','mobile');assert.equal(b.field('theme-font-size').value,'');
 	b.change('theme-font-size','large');b.editor.render();assert.equal(b.field('theme-font-size').value,'large');
 	b.change('font-size','20px');assert.equal(b.field('theme-font-size').value,'');
-	b.change('theme-font-size','large');assert.equal(b.field('font-size').value,'var(--wp--preset--font-size-large)');
+	b.change('theme-font-size','large');assert.equal(b.field('font-size').value,'var(--wp--preset--font-size--large)');
 	b.change('apply-to','desktop');assert.equal(b.field('theme-font-size').value,'large');
 });

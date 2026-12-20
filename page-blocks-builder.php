@@ -531,6 +531,8 @@ class GT_Page_Blocks_Builder {
 		require_once GT_PB_BUILDER_DIR . 'includes/class-editor-design.php';
 		require_once GT_PB_BUILDER_DIR . 'includes/class-native-content.php';
 		require_once GT_PB_BUILDER_DIR . 'includes/class-agent.php';
+		// Registers its own save filter.
+		require_once GT_PB_BUILDER_DIR . 'includes/class-code-guard.php';
 
 		$this->db = new gt_pb_db();
 		gt_pb_css_loader::init();
@@ -621,6 +623,13 @@ class GT_Page_Blocks_Builder {
 			// print_styles_array runs last, after themes that add style parts
 			// while printing.
 			add_filter( 'print_styles_array', array( $this, 'filter_builder_styles' ), PHP_INT_MAX );
+			// Stackless can rewrite theme stylesheets into one bundle under
+			// uploads/ just before printing, which hides where they came from.
+			// The builder document drops theme CSS anyway, so keep them as is.
+			add_filter( 'stackless_theme_stylesheets_mode', static fn() => 'default', PHP_INT_MAX );
+			// Note which handles the theme owns while their sources are still
+			// the original files.
+			add_action( 'wp_enqueue_scripts', array( $this, 'record_theme_styles' ), PHP_INT_MAX );
 		}
 
 		// Add-ons hook in here. Priority 20 so every plugin's own
@@ -935,6 +944,9 @@ class GT_Page_Blocks_Builder {
 						? gt_page_blocks_builder_url( $post_id, wp_create_nonce( gt_page_blocks_builder_nonce_action( $post_id ) ) )
 						: '',
 					'visualEditing'      => $this->visual_editing_settings(),
+					// Wide and full alignment write a class into the section's
+					// markup, which needs the HTML Tag Processor (WP 6.2+).
+					'alignSupport'       => class_exists( 'WP_HTML_Tag_Processor' ),
 				), $post_id )
 			);
 
@@ -1015,7 +1027,9 @@ class GT_Page_Blocks_Builder {
 				// Shared classes (gt_pbb_class): stored rules accept these
 				// properties; only administrators can save them.
 				'sharedClasses' => array(
-					'properties' => GT_PB_Editor_Design::properties(),
+					// In the server's order, which compile() follows, and only
+					// those safecss_filter_attr() accepts.
+					'properties' => GT_PB_Editor_Design::editor_properties(),
 					'canManage'  => current_user_can( 'manage_options' ),
 					'route'      => '/pbb/v1/design-classes',
 				),
@@ -1200,7 +1214,14 @@ class GT_Page_Blocks_Builder {
 
 	/**
 	 * Add alignwide or alignfull to the section's outermost element: the
-	 * first tag that isn't a style, script or link tag.
+	 * first top-level element that is real content. Skipped: void elements
+	 * (link, meta, br, img, hidden inputs and the like), style and script,
+	 * everything inside noscript and template, and a leading hidden SVG
+	 * sprite.
+	 *
+	 * Needs the HTML Tag Processor (WordPress 6.2+). Tracking what sits
+	 * inside a skipped element needs closing tags (6.4+); older versions
+	 * fall back to the first non-skipped tag.
 	 *
 	 * @since 4.4.0
 	 *
@@ -1212,15 +1233,48 @@ class GT_Page_Blocks_Builder {
 		if ( ! in_array( $align, array( 'wide', 'full' ), true ) || '' === $html || ! class_exists( 'WP_HTML_Tag_Processor' ) ) {
 			return $html;
 		}
-		$tags = new WP_HTML_Tag_Processor( $html );
-		while ( $tags->next_tag() ) {
-			if ( in_array( $tags->get_tag(), array( 'STYLE', 'SCRIPT', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE' ), true ) ) {
+		$void    = array( 'AREA', 'BASE', 'BASEFONT', 'BGSOUND', 'BR', 'COL', 'EMBED', 'FRAME', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR' );
+		$skip    = array( 'STYLE', 'SCRIPT', 'TITLE' );
+		// Visiting closing tags arrived in WordPress 6.4.
+		$closers = version_compare( (string) get_bloginfo( 'version' ), '6.4', '>=' );
+		$tags    = new WP_HTML_Tag_Processor( $html );
+		$query   = $closers ? array( 'tag_closers' => 'visit' ) : null;
+		$inside  = ''; // A skipped element whose contents are being stepped over.
+		$depth   = 0;
+		while ( $tags->next_tag( $query ) ) {
+			$tag = (string) $tags->get_tag();
+			if ( '' !== $inside ) {
+				if ( $tag === $inside ) {
+					$depth += $tags->is_tag_closer() ? -1 : 1;
+					$inside = $depth > 0 ? $inside : '';
+				}
+				continue;
+			}
+			if ( ( $closers && $tags->is_tag_closer() ) || in_array( $tag, $void, true ) || in_array( $tag, $skip, true ) ) {
+				continue;
+			}
+			if ( in_array( $tag, array( 'NOSCRIPT', 'TEMPLATE' ), true ) || ( 'SVG' === $tag && self::is_hidden_svg( $tags ) ) ) {
+				if ( $closers && ! $tags->has_self_closing_flag() ) {
+					$inside = $tag;
+					$depth  = 1;
+				}
 				continue;
 			}
 			$tags->add_class( 'align' . $align );
 			return $tags->get_updated_html();
 		}
 		return $html;
+	}
+
+	/** An SVG sprite or other SVG that takes no room. */
+	private static function is_hidden_svg( WP_HTML_Tag_Processor $tags ): bool {
+		$style = (string) $tags->get_attribute( 'style' );
+		if ( null !== $tags->get_attribute( 'hidden' ) || preg_match( '/display\s*:\s*none/i', $style ) ) {
+			return true;
+		}
+		$zero = static fn( $value ): bool => is_string( $value ) && 1 === preg_match( '/^\s*0(?:\.0*)?(?:px)?\s*$/', $value );
+		return 'true' === strtolower( (string) $tags->get_attribute( 'aria-hidden' ) ) &&
+			( $zero( $tags->get_attribute( 'width' ) ) || $zero( $tags->get_attribute( 'height' ) ) );
 	}
 
 	/**
@@ -1289,14 +1343,15 @@ class GT_Page_Blocks_Builder {
 		if ( $content !== '' && $native_content ) {
 			// Native markup already carries its formatting. Never run wpautop or
 			// a second shortcode pass over the rendered WordPress block tree.
-			$output .= do_blocks( $content );
+			/** This filter is documented in page-blocks-builder.php (render_section). */
+			$output .= (string) apply_filters( 'gt_pb_section_html', (string) do_blocks( $content ), $attributes );
 		} elseif ( $content !== '' ) {
 			// Inline blocks live in post_content with no separately-stored
 			// save-time checksum, so a DB-only mutation of the post body could
 			// not be detected. PHP execution therefore needs a second opt-in
 			// (GT_PB_ALLOW_INLINE_PHP / MD_ALLOW_INLINE_PHP) on top of the
 			// site-wide one; otherwise the tags are stripped.
-			if ( $php_exec && gt_pb_inline_php_enabled() && ( ! $this->document_preview || current_user_can( 'manage_options' ) ) ) {
+			if ( $php_exec && gt_pb_inline_php_enabled() && $this->post_author_can_run_php() && ( ! $this->document_preview || current_user_can( 'manage_options' ) ) ) {
 				// Trusted by the site constant, not by a checksum: inline
 				// content has none to check against.
 				$content = $this->execute_php( $content, '', true, gt_pb_text::php_label( array( 'post', get_the_ID(), $attributes['name'] ?? '' ) ) );
@@ -1342,6 +1397,68 @@ class GT_Page_Blocks_Builder {
 		}
 
 		return $output;
+	}
+
+	/**
+	 * Whether the author of the post being rendered may run inline PHP.
+	 *
+	 * The site constants switch inline PHP on, and saving PHP needs
+	 * unfiltered_html, which Editors have on a single site. PHP is a step
+	 * past HTML, so the post's author must also be an administrator.
+	 *
+	 * @since 4.4.0
+	 */
+	private function post_author_can_run_php(): bool {
+		$post = get_post();
+		return $post instanceof WP_Post && (int) $post->post_author > 0 && user_can( (int) $post->post_author, 'manage_options' );
+	}
+
+	/**
+	 * The library row a Page Block links to, if it is a visible reference.
+	 *
+	 * @since 4.4.0
+	 *
+	 * @param array $attributes Block attributes.
+	 * @return object|null
+	 */
+	public function resolve_library_reference( array $attributes ): ?object {
+		return $this->is_library_reference( $attributes ) ? $this->get_visible_library_reference( $attributes ) : null;
+	}
+
+	/**
+	 * Attributes as a render callback receives them, with block defaults, so
+	 * the section filters see the same array on every path.
+	 *
+	 * @param array $block Parsed block.
+	 * @return array
+	 */
+	private static function render_attributes( array $block ): array {
+		$attrs = is_array( $block['attrs'] ?? null ) ? $block['attrs'] : array();
+		$type  = WP_Block_Type_Registry::get_instance()->get_registered( (string) ( $block['blockName'] ?? '' ) );
+		return $type ? $type->prepare_attributes_for_render( $attrs ) : $attrs;
+	}
+
+	/**
+	 * A library row in the shape of block attributes, for the section
+	 * filters. 'library' is true so callbacks can tell the two apart.
+	 *
+	 * @param object $row Library row.
+	 * @return array
+	 */
+	private static function library_filter_attributes( object $row ): array {
+		return array(
+			'blockId'    => (int) ( $row->id ?? 0 ),
+			'blockSlug'  => (string) ( $row->slug ?? '' ),
+			'name'       => (string) ( $row->title ?? '' ),
+			'content'    => (string) ( $row->content ?? '' ),
+			'css'        => (string) ( $row->css ?? '' ),
+			'js'         => (string) ( $row->js ?? '' ),
+			'jsLocation' => 'inline' === ( $row->js_location ?? '' ) ? 'inline' : 'footer',
+			'output'     => 'file' === ( $row->output ?? '' ) ? 'file' : 'inline',
+			'phpExec'    => ! empty( $row->php_exec ),
+			'format'     => ! empty( $row->format ),
+			'library'    => true,
+		);
 	}
 
 	/** A detached copy may still carry the original library slug. */
@@ -1422,6 +1539,86 @@ class GT_Page_Blocks_Builder {
 		$this->footer_scripts = array();
 	}
 
+	/** @var array<string,bool> Style handles that loaded from a theme when wp_enqueue_scripts finished. */
+	private $theme_style_handles = array();
+
+	/**
+	 * Path prefixes (no scheme or host) that stylesheets load from when a
+	 * theme owns them: every registered theme root plus the active theme's
+	 * own directories.
+	 *
+	 * @return string[]
+	 */
+	private function theme_style_paths(): array {
+		$urls = array( get_theme_root_uri(), get_stylesheet_directory_uri(), get_template_directory_uri() );
+		foreach ( (array) ( $GLOBALS['wp_theme_directories'] ?? array() ) as $dir ) {
+			$dir = wp_normalize_path( (string) $dir );
+			$content = wp_normalize_path( WP_CONTENT_DIR );
+			if ( '' !== $dir && str_starts_with( $dir, $content ) ) {
+				$urls[] = content_url( substr( $dir, strlen( $content ) ) );
+			}
+		}
+		$paths = array();
+		foreach ( $urls as $url ) {
+			$path = untrailingslashit( wp_make_link_relative( (string) $url ) );
+			if ( '' !== $path ) {
+				$paths[ $path . '/' ] = true;
+			}
+		}
+		return array_keys( $paths );
+	}
+
+	/**
+	 * Whether a stylesheet URL loads from a theme. Absolute, protocol-relative
+	 * and root-relative URLs are compared by path.
+	 *
+	 * @param string   $src   Stylesheet URL.
+	 * @param string[] $paths From theme_style_paths().
+	 */
+	private static function is_theme_style_src( string $src, array $paths ): bool {
+		if ( '' === $src ) {
+			return false;
+		}
+		$path = wp_normalize_path( wp_make_link_relative( $src ) );
+		if ( '' !== $path && '/' !== $path[0] ) {
+			$path = '/' . $path;
+		}
+		foreach ( $paths as $prefix ) {
+			if ( str_starts_with( $path, $prefix ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether a handle is named for the active theme, which covers the
+	 * theme's inline-only handles (no src).
+	 */
+	private static function is_theme_style_handle( string $handle ): bool {
+		foreach ( array_unique( array( get_stylesheet(), get_template(), 'stackless-theme' ) ) as $slug ) {
+			if ( '' !== $slug && ( $handle === $slug || str_starts_with( $handle, $slug . '-' ) || str_starts_with( $handle, $slug . '_' ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Record theme-owned styles at the end of wp_enqueue_scripts, before
+	 * anything rewrites their sources for printing.
+	 *
+	 * @since 4.4.0
+	 */
+	public function record_theme_styles(): void {
+		$paths = $this->theme_style_paths();
+		foreach ( wp_styles()->registered as $handle => $item ) {
+			if ( is_string( $item->src ) && self::is_theme_style_src( $item->src, $paths ) ) {
+				$this->theme_style_handles[ (string) $handle ] = true;
+			}
+		}
+	}
+
 	/**
 	 * Remove theme, global and block styles from the builder document.
 	 *
@@ -1434,13 +1631,15 @@ class GT_Page_Blocks_Builder {
 		if ( ! is_array( $handles ) ) {
 			return $handles;
 		}
-		$styles = wp_styles();
-		$themes = wp_normalize_path( get_theme_root_uri() );
-		$memo   = array();
-		// A style counts as theme CSS when it, or anything it depends on,
-		// loads from the themes directory (plugins often hang their inline
-		// CSS off the theme's handle).
-		$is_theme = static function ( string $handle, int $depth = 0 ) use ( &$is_theme, &$memo, $styles, $themes ): bool {
+		$styles   = wp_styles();
+		$paths    = $this->theme_style_paths();
+		$recorded = $this->theme_style_handles;
+		$memo     = array();
+		// A style counts as theme CSS when the theme owned it at enqueue
+		// time, it loads from a themes directory, it is named for the theme,
+		// or anything it depends on is theme CSS (plugins often hang their
+		// inline CSS off the theme's handle).
+		$is_theme = static function ( string $handle, int $depth = 0 ) use ( &$is_theme, &$memo, $styles, $paths, $recorded ): bool {
 			if ( isset( $memo[ $handle ] ) ) {
 				return $memo[ $handle ];
 			}
@@ -1450,7 +1649,7 @@ class GT_Page_Blocks_Builder {
 				return false;
 			}
 			$src = is_string( $item->src ) ? $item->src : '';
-			$hit = '' !== $src && str_starts_with( wp_normalize_path( $src ), $themes );
+			$hit = isset( $recorded[ $handle ] ) || self::is_theme_style_handle( $handle ) || self::is_theme_style_src( $src, $paths );
 			foreach ( (array) $item->deps as $dep ) {
 				$hit = $hit || $is_theme( (string) $dep, $depth + 1 );
 			}
@@ -4017,9 +4216,12 @@ class GT_Page_Blocks_Builder {
 	 * @return string Rendered HTML.
 	 */
 	public function render_library_block( $block ) {
-		$content = $block->content ?? '';
-		$css     = $block->css ?? '';
-		$js      = $block->js ?? '';
+		$content    = $block->content ?? '';
+		$attributes = self::library_filter_attributes( $block );
+		/** This filter is documented in page-blocks-builder.php (render_section). */
+		$css = (string) apply_filters( 'gt_pb_section_css', (string) ( $block->css ?? '' ), $attributes );
+		/** This filter is documented in page-blocks-builder.php (render_section). */
+		$js = (string) apply_filters( 'gt_pb_section_js', (string) ( $block->js ?? '' ), $attributes );
 
 		if ( ! empty( $block->php_exec ) ) {
 			$content = $this->execute_php( $content, (string) ( $block->php_checksum ?? '' ), false, gt_pb_text::php_label( array( 'library', $block->id ?? '', $block->slug ?? '' ) ) );
@@ -4031,6 +4233,8 @@ class GT_Page_Blocks_Builder {
 			$content = wpautop( $content );
 		}
 		$content = do_shortcode( $content );
+		/** This filter is documented in page-blocks-builder.php (render_section). */
+		$content = (string) apply_filters( 'gt_pb_section_html', (string) $content, $attributes );
 
 		// Match the inline block path (and the dropin this replaces), which
 		// both minify. Without it, a page of referenced blocks ships every
@@ -4516,14 +4720,20 @@ class GT_Page_Blocks_Builder {
 				}
 
 				$this->library_css_done[ (int) $row->id ] = true;
-				$css    = (string) $row->css;
+				// The same filter render_library_block() runs, so the hoisted
+				// CSS is what that render would have printed.
+				/** This filter is documented in page-blocks-builder.php (render_section). */
+				$css    = (string) apply_filters( 'gt_pb_section_css', (string) $row->css, self::library_filter_attributes( $row ) );
 				$output = (string) ( $row->output ?: 'inline' );
 			} else {
 				$css_output = $attrs['cssOutput'] ?? '';
 				if ( ! $this->document_preview && 'file' === $css_output ) {
 					continue; // The section owns a separate stylesheet and inline fallback.
 				}
-				$css    = $attrs['css'] ?? '';
+				// Filtered as render_section() filters it, so the hash it
+				// dedupes on matches and the CSS prints once.
+				/** This filter is documented in page-blocks-builder.php (render_section). */
+				$css    = (string) apply_filters( 'gt_pb_section_css', (string) ( $attrs['css'] ?? '' ), self::render_attributes( $block ) );
 				$output = 'inline' === $css_output ? 'inline' : ( $attrs['output'] ?? 'inline' );
 			}
 
@@ -4595,8 +4805,9 @@ class GT_Page_Blocks_Builder {
 				continue;
 			}
 
-			$js = $block['attrs']['js'] ?? '';
-			if ( $js ) {
+			/** This filter is documented in page-blocks-builder.php (render_section). */
+			$js = (string) apply_filters( 'gt_pb_section_js', (string) ( $block['attrs']['js'] ?? '' ), self::render_attributes( $block ) );
+			if ( '' !== $js ) {
 				$js_parts[] = $js;
 			}
 		}
@@ -4847,13 +5058,15 @@ class GT_Page_Blocks_Builder {
 				continue;
 			}
 
-			$css = $block['attrs']['css'] ?? '';
-			if ( $css && empty( $block['attrs']['cssOutput'] ) ) {
+			/** This filter is documented in page-blocks-builder.php (render_section). */
+			$css = (string) apply_filters( 'gt_pb_section_css', (string) ( $block['attrs']['css'] ?? '' ), self::render_attributes( $block ) );
+			if ( '' !== $css && empty( $block['attrs']['cssOutput'] ) ) {
 				$css_parts[] = self::sanitize_css( $css );
 			}
 
-			$js = $block['attrs']['js'] ?? '';
-			if ( $js ) {
+			/** This filter is documented in page-blocks-builder.php (render_section). */
+			$js = (string) apply_filters( 'gt_pb_section_js', (string) ( $block['attrs']['js'] ?? '' ), self::render_attributes( $block ) );
+			if ( '' !== $js ) {
 				$js_parts[] = $js;
 			}
 		}

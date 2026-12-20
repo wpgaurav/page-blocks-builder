@@ -190,3 +190,15 @@ body.md-page-blocks-builder-shell { overflow: hidden; }
 .md-pb-section-tools button:hover { background:var(--pb-accent-dim); }
 .md-pb-section-tools button:focus-visible { outline:2px solid var(--pb-accent); outline-offset:1px; }
 .md-pb-section-tools button:disabled { opacity:.5;cursor:default; }
+
+/* Color controls: an unset color is shown as "default", never as black. */
+.pb-canvas-color-holder { position: relative; display: inline-flex; flex: 0 0 22px; }
+.pb-canvas-color-empty { display: none; position: absolute; inset: 3px 2px; border: 1px solid var(--pb-border); border-radius: 3px; pointer-events: none; background: linear-gradient(to top right, transparent calc(50% - 1px), var(--pb-danger, #b32d2e) 50%, transparent calc(50% + 1px)), var(--pb-surface, #fff); }
+.pb-canvas-color-holder.is-empty .pb-canvas-color-empty { display: block; }
+.pb-canvas-color-holder.is-unknown .pb-canvas-color-empty { display: block; background: repeating-linear-gradient(45deg, var(--pb-surface2, #f6f7f7) 0 3px, var(--pb-border, #dcdcde) 3px 4px); }
+.pb-canvas-theme-colors .pb-canvas-color-clear { position: relative; }
+.pb-canvas-theme-colors .pb-canvas-color-clear::before { content: ""; position: absolute; inset: 4px; border-radius: 2px; background: linear-gradient(to top right, transparent calc(50% - 1px), var(--pb-danger, #b32d2e) 50%, transparent calc(50% + 1px)); }
+
+/* With no screen scope to pick, the Style group carries its hint as text. */
+.pb-canvas-field-group.pb-canvas-style-intro { padding-bottom: 0; }
+.pb-canvas-field-group.pb-canvas-style-intro .pb-canvas-style-hint { margin: 0; }
