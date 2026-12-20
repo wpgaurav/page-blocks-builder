@@ -4,7 +4,7 @@ Tags: page builder, html blocks, css sections, gutenberg, visual builder
 Requires at least: 6.0
 Tested up to: 6.9.1
 Requires PHP: 8.1
-Stable tag: 4.3.2
+Stable tag: 4.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -88,6 +88,9 @@ Check **Load CSS from a file** to give a section its own stylesheet in `wp-conte
 
 == Upgrade Notice ==
 
+= 4.4.0 =
+Adds Visual mode: click any element in a code section to edit its tag, classes, attributes, text and styles, with Layers, an inserter, shared classes and wide/full alignment. Every edit rewrites only that element in the section code, so existing pages keep working unchanged.
+
 = 4.3.0 =
 Adds a visual workspace inside the block editor, a compact front-end builder, and a searchable section library with HTML and CSS starters. Existing pages remain editable with their saved code.
 
@@ -123,7 +126,7 @@ Security release. Fixes privilege escalation in the block preview (any Author co
 
 == Changelog ==
 
-= 4.4.0 (unreleased) =
+= 4.4.0 =
 
 * Visual mode in the block editor: a section's HTML renders on the canvas, and clicking any element selects it. A breadcrumb shows where it sits, the Element panel lists its tag, classes, attributes and the section CSS rules that match it, and the toolbar can select the parent, move, duplicate or remove it, or open its code. Double-click text to edit it in place.
 * Every visual edit rewrites only that element's range in the section HTML, so the code stays the source and the rest of it is untouched. Undo restores the exact previous code. Sections with PHP, wpautop formatting, converted WordPress blocks or a library link keep opening in Preview.
@@ -136,7 +139,7 @@ Security release. Fixes privilege escalation in the block preview (any Author co
 * The frontend builder edits code sections element by element too. Click any element in the preview to get the same breadcrumb, element actions, inserter, Layers, Element and Styles panels as the block editor, with the selected element and its CSS rules highlighted in the code panes. Clicking a code section no longer forces Code mode.
 * Shared classes in Visual mode: create one from the Styles panel (blank, or copied from a local class), apply it to any element from the Element panel, and edit it with the same controls. One set of rules serves the whole site and prints only on pages that use the class, including inside Page Block HTML.
 * The frontend builder's own panels no longer pick up the theme's button, heading and body styles. The preview keeps the full theme.
-* New hooks for extensions, documented in docs/hooks.md: PHP actions and filters for loading, rendering, saving, minifying, breakpoints, states and style properties, and a JavaScript API (window.pbb) with element controls, toolbar actions, inspector slots and filters. A working example add-on is in examples/pbb-example-extension.
+* New hooks for extensions, documented in docs/hooks.md: PHP actions and filters for loading, rendering, saving, minifying, breakpoints, states and style properties, and a JavaScript API (window.pbb) with element controls, toolbar actions, inspector slots and filters. A working example add-on is in the plugin repository under examples/pbb-example-extension.
 
 = 4.3.2 =
 
